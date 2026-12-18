@@ -13,7 +13,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/macOS-15%2B%20Apple%20silicon-black?logo=apple" alt="macOS 15 or later on Apple silicon">
   <img src="https://img.shields.io/badge/Rust-2024-orange?logo=rust" alt="Rust 2024 edition">
-  <a href="https://parachute-weld.vercel.app"><img src="https://img.shields.io/badge/website-parachute-ffc23d" alt="Website"></a>
+  <a href="https://meetparachute.dev"><img src="https://img.shields.io/badge/website-meetparachute.dev-ffc23d" alt="Website: meetparachute.dev"></a>
 </p>
 
 ## What it does
