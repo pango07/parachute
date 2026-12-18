@@ -1,0 +1,47 @@
+/* Parachute's shared tokens. Type is the system's own: SF Pro Rounded for
+   headings, SF Pro for everything else. */
+:root {
+  --display: ui-rounded, system-ui, sans-serif;
+  --text: system-ui, sans-serif;
+
+  /* Brand */
+  --canopy: #ffc23d;
+  --sky: #6ec6ff;
+  --navy: #1d2130;
+  --pearl: #f4f6fa;
+
+  /* Surfaces, darkest first */
+  --level0: #1e1c1c;
+  --level1: #272424;
+  --level2: #353131;
+  --level3: #453f3f;
+
+  --ink: #f7f5f2;
+  --secondary: rgba(247, 245, 242, 0.62);
+  --faint: rgba(247, 245, 242, 0.07);
+  --rule: rgba(247, 245, 242, 0.1);
+  --alarm: #ff7a6b;
+  --good: #8fdcae;
+
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; color: var(--ink); -webkit-font-smoothing: antialiased; }
+body { font: 300 14px/1.45 var(--text); }
+button {
+  border: 0; margin: 0; cursor: default; color: inherit;
+  font: 500 14px/1 var(--text); text-transform: none;
+  transition: background-color 0.15s, color 0.15s, opacity 0.15s, transform 0.08s;
+}
+button:active:not(:disabled) { transform: scale(0.97); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--sky); outline-offset: 2px; }
+.primary { height: 40px; padding: 0 18px; border-radius: 12px; background: var(--ink); color: var(--level0); }
+.primary:hover:not(:disabled) { background: #fff; }
+.primary:disabled { opacity: 0.35; }
+.quiet { height: 34px; padding: 0 14px; border-radius: 10px; background: var(--faint); }
+.quiet:hover:not(:disabled) { background: rgba(247, 245, 242, 0.12); }
+.mark { display: block; color: var(--pearl); }
+.mark svg { display: block; width: 100%; height: 100%; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0s !important; animation: none !important; }
+}

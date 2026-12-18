@@ -1,0 +1,157 @@
+//! OpenAI's realtime speech-to-speech models. Both protocols turn the same
+//! upstream stream (mic audio, screen frames, text, tool results) into their
+//! wire format and map their events back to `Down`: GPT-Live (`live.rs`, full
+//! duplex, the default) and the Realtime API (`openai.rs`).
+
+mod live;
+mod openai;
+mod rtc;
+
+pub use rtc::Video;
+
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
+use serde_json::Value;
+use tokio::sync::mpsc::{Receiver, Sender};
+
+use crate::capture::Frame;
+use crate::tools::ToolSpec;
+use crate::worker::Report;
+
+pub enum Up {
+    Audio(Vec<i16>),
+    Frame(Frame),
+    /// Something the user typed.
+    Text(String),
+    /// Something Parachute itself tells the model, such as that the user stopped a task.
+    Note(String),
+    ToolResult { id: String, name: String, result: Value },
+    /// Whether the model answers aloud or in text only.
+    SpeakReplies(bool),
+    /// Listening paused or resumed. Paused, speech the model has not yet
+    /// heard out is discarded, and a live session hangs up.
+    Listening(bool),
+    /// What is under the pointer, focused and selected as the user starts
+    /// to speak. Background for the next reply, never a request.
+    Context(String),
+    /// What the worker has to say about the task it was given.
+    Report(Report),
+}
+
+/// A worker report, as a message for a voice model to pass on.
+fn relay(report: Report) -> String {
+    match report {
+        Report::Progress(text) => format!("[Progress from your assistant. Tell the user in a few words: {text}]"),
+        Report::Finished(summary) => format!("[Task finished. Tell the user briefly: {summary}]"),
+        Report::NeedsUser(question) => format!("[Your assistant needs the user to continue. Ask them: {question}]"),
+        Report::Failed(error) => format!("[The task failed: {error}. Tell the user briefly.]"),
+    }
+}
+
+#[derive(Debug)]
+pub enum Down {
+    Ready,
+    Audio(Vec<i16>),
+    /// Someone started talking. It may not be to us, so speech is turned
+    /// down rather than cut off.
+    UserSpeaking,
+    /// A new reply replaces what was still being said.
+    Interrupted,
+    /// A tool call has begun; its arguments may follow as `ToolArgs` pieces
+    /// before the complete `ToolCall`. Providers that send calls whole skip both.
+    ToolCallStarted { id: String, name: String },
+    ToolArgs { id: String, delta: String },
+    ToolCall { id: String, name: String, args: Value },
+    Heard(String),
+    Said(String),
+    TurnComplete,
+}
+
+pub struct SessionConfig {
+    pub model: Option<String>,
+    pub voice: Option<String>,
+    pub instructions: String,
+    pub tools: Vec<ToolSpec>,
+    /// Tools the model calls instead of replying: their results get no
+    /// answer, and calling them does not cut off what is being said.
+    pub quiet_tools: &'static [&'static str],
+    pub speak_replies: bool,
+    /// The screen as live video, for a model that takes it.
+    pub video: Option<Video>,
+}
+
+pub struct FramePolicy {
+    /// Never send frames closer together than this.
+    pub min_interval: Duration,
+    /// Re-send an unchanged screen this often, if at all.
+    pub keepalive: Option<Duration>,
+    /// Whether the frame after an action must also respect `min_interval`.
+    pub throttle_action_frames: bool,
+}
+
+/// Microphone audio is 24 kHz mono PCM for both protocols.
+pub const MIC_RATE: u32 = 24_000;
+pub const DEFAULT_MODEL: &str = live::DEFAULT_MODEL;
+pub const DEFAULT_VOICE: &str = openai::DEFAULT_VOICE;
+
+/// Whether `model` is OpenAI's full-duplex GPT-Live, which has its own
+/// protocol, delegates instead of calling tools, and takes video, not frames.
+pub fn is_live(model: &str) -> bool {
+    live::is_live(model)
+}
+
+/// How screen frames go to `model`, if it takes them at all. For the
+/// Realtime API each image is a conversation item that costs tokens: send on
+/// change only, and the frame after an action goes with the result at once.
+pub fn frame_policy(model: &str) -> Option<FramePolicy> {
+    (!is_live(model)).then_some(FramePolicy {
+        min_interval: Duration::from_millis(1000),
+        keepalive: None,
+        throttle_action_frames: false,
+    })
+}
+
+pub async fn run(key: String, config: SessionConfig, up: Receiver<Up>, down: Sender<Down>) -> anyhow::Result<()> {
+    if config.model.as_deref().is_some_and(is_live) {
+        live::run(key, config, up, down).await
+    } else {
+        openai::run(key, config, up, down).await
+    }
+}
+
+fn pcm_to_b64(samples: &[i16]) -> String {
+    let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+    B64.encode(bytes)
+}
+
+fn b64_to_pcm(data: &str) -> Vec<i16> {
+    B64.decode(data)
+        .map(|bytes| bytes.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c)).collect())
+        .unwrap_or_default()
+}
+
+fn ws_json(msg: &tokio_tungstenite::tungstenite::Message) -> Option<Value> {
+    use tokio_tungstenite::tungstenite::Message;
+    match msg {
+        Message::Text(t) => serde_json::from_str(t.as_str()).ok(),
+        Message::Binary(b) => serde_json::from_slice(b).ok(),
+        _ => None,
+    }
+}
+
+fn ws_text(value: &Value) -> tokio_tungstenite::tungstenite::Message {
+    tokio_tungstenite::tungstenite::Message::text(value.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pcm_round_trips() {
+        let samples = vec![0, 1, -1, i16::MAX, i16::MIN];
+        assert_eq!(b64_to_pcm(&pcm_to_b64(&samples)), samples);
+    }
+}

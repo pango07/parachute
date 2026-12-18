@@ -1,0 +1,93 @@
+//! Choices the user makes in Parachute, kept in its user defaults.
+
+use objc2_foundation::{NSString, NSUserDefaults};
+
+
+use crate::input::Speed;
+
+const SPEAK_REPLIES: &str = "speakReplies";
+const SPEED: &str = "speed";
+const SET_UP: &str = "setUp";
+
+fn defaults() -> objc2::rc::Retained<NSUserDefaults> {
+    NSUserDefaults::standardUserDefaults()
+}
+
+fn flag(key: &str, unset: bool) -> bool {
+    let key = NSString::from_str(key);
+    if defaults().objectForKey(&key).is_none() { unset } else { defaults().boolForKey(&key) }
+}
+
+fn set_flag(key: &str, on: bool) {
+    defaults().setBool_forKey(on, &NSString::from_str(key));
+}
+
+/// Whether replies are spoken aloud, as the user last left it.
+pub fn speak_replies() -> bool {
+    flag(SPEAK_REPLIES, true)
+}
+
+pub fn set_speak_replies(on: bool) {
+    set_flag(SPEAK_REPLIES, on);
+}
+
+/// Whether the user has been through setup once.
+pub fn set_up() -> bool {
+    flag(SET_UP, false)
+}
+
+pub fn set_set_up(done: bool) {
+    set_flag(SET_UP, done);
+}
+
+pub fn speed() -> Option<Speed> {
+    let value = defaults().stringForKey(&NSString::from_str(SPEED))?;
+    Speed::from_name(&value.to_string())
+}
+
+pub fn set_speed(speed: Speed) {
+    let value = NSString::from_str(&speed.name());
+    unsafe { defaults().setObject_forKey(Some(&value), &NSString::from_str(SPEED)) };
+}
+
+/// Settings stored as text, set from the Settings window. Each one that
+/// changes how the voice session runs needs the session restarted.
+pub const WORKER_MODEL: &str = "workerModel";
+pub const WORKER_EFFORT: &str = "workerEffort";
+pub const WORKER_TIER: &str = "workerTier";
+pub const INSTRUCTIONS: &str = "customInstructions";
+/// Frames a second of screen video for a model that takes video, or `off`.
+pub const VIDEO_FPS: &str = "videoFps";
+pub const DEFAULT_VIDEO_FPS: u32 = 10;
+
+/// Screen video frames a second, from `value`; `None` when video is off.
+pub fn video_fps(value: Option<&str>) -> Option<u32> {
+    match value.map(str::trim) {
+        Some("off") | Some("0") => None,
+        Some(n) => Some(n.parse().unwrap_or(DEFAULT_VIDEO_FPS).clamp(1, 15)),
+        None => Some(DEFAULT_VIDEO_FPS),
+    }
+}
+
+pub const VOICE_MODEL: &str = "voiceModel.openai";
+pub const VOICE: &str = "voice.openai";
+
+/// Every text setting the Settings window may change.
+pub fn is_text_setting(key: &str) -> bool {
+    [VOICE_MODEL, VOICE, WORKER_MODEL, WORKER_EFFORT, WORKER_TIER, INSTRUCTIONS, VIDEO_FPS].contains(&key)
+}
+
+pub fn text(key: &str) -> Option<String> {
+    defaults().stringForKey(&NSString::from_str(key)).map(|v| v.to_string()).filter(|v| !v.trim().is_empty())
+}
+
+/// Saves `value`, or forgets the setting when it is empty, so the default
+/// applies again.
+pub fn set_text(key: &str, value: &str) {
+    let key = NSString::from_str(key);
+    if value.trim().is_empty() {
+        defaults().removeObjectForKey(&key);
+    } else {
+        unsafe { defaults().setObject_forKey(Some(&NSString::from_str(value.trim())), &key) };
+    }
+}

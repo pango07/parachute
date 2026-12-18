@@ -1,0 +1,601 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Set up Parachute</title>
+<style>
+/*PARACHUTE_CSS*/
+  html, body { height: 100%; overflow: hidden; background: var(--level0); }
+  body { display: grid; grid-template-columns: minmax(0, 1fr) 380px; font-size: 16px; line-height: 1.5; user-select: none; -webkit-user-select: none; }
+
+  /* Left: the form. Back sits at the top, the way forward at the bottom right. */
+  .form { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; padding: 46px 48px 32px 52px; }
+  .back { justify-self: start; display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px 0 8px; border-radius: 10px; background: transparent; color: var(--secondary); }
+  .back:hover { background: var(--faint); color: var(--ink); }
+  .back[hidden] { visibility: hidden; display: inline-flex; }
+  .steps { position: relative; min-height: 0; overflow-y: auto; padding: 18px 4px 12px 0; }
+  .step { display: none; max-width: 470px; }
+  .step.current { display: block; animation: arrive 0.35s ease both; }
+  @keyframes arrive { from { opacity: 0; transform: translateY(6px); } }
+  h1 { margin: 0 0 12px; font: 500 30px/1.15 var(--display); letter-spacing: -0.01em; }
+  .lede { margin: 0 0 28px; color: var(--secondary); }
+  .actions { display: flex; justify-content: flex-end; align-items: center; gap: 14px; }
+  .actions .note { margin-right: auto; color: var(--secondary); font-size: 14px; }
+
+  .points { list-style: none; margin: 0; padding: 0; display: grid; gap: 18px; }
+  .points li { display: grid; grid-template-columns: 36px 1fr; gap: 14px; align-items: start; }
+  .points .icon { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; background: var(--level1); color: var(--canopy); }
+  .points strong { display: block; font-weight: 500; }
+  .points span { color: var(--secondary); font-size: 15px; }
+
+  /* Keys */
+  .key { padding: 18px 18px 16px; border-radius: 16px; background: var(--level1); margin-bottom: 14px; }
+  .key header { display: flex; align-items: baseline; gap: 10px; margin-bottom: 2px; }
+  .key h2 { margin: 0; font: 500 16px/1.3 var(--text); }
+  .tag { font-size: 12.5px; font-weight: 500; color: var(--secondary); }
+  .tag.required { color: var(--canopy); }
+  .key header a { margin-left: auto; font-size: 14px; color: var(--sky); text-decoration: none; cursor: pointer; }
+  .key header a:hover { text-decoration: underline; }
+  .key p { margin: 0 0 12px; color: var(--secondary); font-size: 14.5px; }
+  .row { display: flex; gap: 8px; }
+  .row input {
+    flex: 1; min-width: 0; height: 40px; padding: 0 12px; border-radius: 12px;
+    border: 1px solid var(--rule); background: var(--level0); color: var(--ink);
+    font: 300 15px var(--text); outline: none; user-select: text; -webkit-user-select: text;
+  }
+  .row input::placeholder { color: var(--secondary); }
+  .row input:focus { border-color: rgba(110, 198, 255, 0.6); box-shadow: 0 0 0 3px rgba(110, 198, 255, 0.16); }
+  .row .quiet { height: 40px; border-radius: 12px; background: var(--level2); }
+  .row .quiet:hover:not(:disabled) { background: var(--level3); }
+  .row .quiet:disabled { opacity: 0.5; }
+  .result { min-height: 21px; margin: 8px 0 0; font-size: 14px; color: var(--secondary); display: flex; gap: 7px; align-items: center; }
+  .result.ok { color: var(--good); }
+  .result.bad { color: var(--alarm); }
+
+  /* Permissions */
+  .perms { display: grid; gap: 8px; }
+  .perm { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 11px 16px; border-radius: 16px; background: var(--level1); }
+  .perm .icon { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; background: var(--level2); color: var(--ink); }
+  .perm.granted .icon { color: var(--good); }
+  .perm strong { display: block; font-weight: 500; font-size: 15.5px; }
+  .perm span { display: block; color: var(--secondary); font-size: 14px; line-height: 1.4; }
+  .perm .optional { display: inline; color: var(--secondary); font-size: 12.5px; font-weight: 500; margin-left: 6px; }
+  .perm .allowed { display: inline-flex; align-items: center; gap: 6px; color: var(--good); font-size: 14px; font-weight: 500; }
+  .perm .quiet { background: var(--level2); }
+  .perm .quiet:hover { background: var(--level3); }
+  .reopen { display: none; margin: 4px 0 0; padding: 12px 16px; border-radius: 14px; background: rgba(110, 198, 255, 0.08); color: var(--ink); font-size: 14px; align-items: center; gap: 12px; }
+  .reopen.shown { display: flex; }
+  .reopen p { margin: 0; flex: 1; }
+
+  /* Ready */
+  .keys { list-style: none; margin: 0 0 28px; padding: 0; display: grid; gap: 12px; }
+  .keys li { display: grid; grid-template-columns: 150px 1fr; align-items: center; gap: 14px; }
+  kbd { display: inline-block; min-width: 26px; padding: 3px 8px; margin-right: 4px; border-radius: 7px; background: var(--level2); border: 1px solid var(--rule); font: 500 13.5px/1.3 var(--text); text-align: center; }
+  .label { display: block; margin-bottom: 8px; font-weight: 500; font-size: 15px; }
+  .hint { margin: 8px 0 0; color: var(--secondary); font-size: 14px; }
+  .segmented { display: inline-flex; padding: 3px; border-radius: 12px; background: var(--level1); }
+  .segmented button { height: 34px; padding: 0 16px; border-radius: 9px; background: transparent; color: var(--secondary); }
+  .segmented button:hover { color: var(--ink); }
+  .segmented button[aria-checked="true"] { background: var(--level3); color: var(--ink); }
+
+
+  /* Settings: the same window once Parachute runs, with its sections down
+     the left instead of steps, and no way forward to take. */
+  .sections { display: none; }
+  body.settings { grid-template-columns: 216px minmax(0, 1fr); }
+  body.settings .sections { display: flex; flex-direction: column; gap: 2px; padding: 58px 14px 20px 16px; background: var(--level1); }
+  body.settings .pane, body.settings .actions, body.settings .back { display: none; }
+  body.settings .form { grid-template-rows: minmax(0, 1fr); padding: 34px 40px 0 40px; }
+  body.settings .step { max-width: 560px; }
+  .sections button { height: 36px; padding: 0 12px; border-radius: 10px; background: transparent; color: var(--secondary); text-align: left; font-weight: 400; font-size: 15px; }
+  .sections button:hover { color: var(--ink); background: var(--faint); }
+  .sections button[aria-current="true"] { background: var(--level3); color: var(--ink); }
+  .sections .wordmark { margin: 0 12px 18px; font: 500 16px/1 var(--display); }
+
+  .group { padding: 18px 18px 6px; border-radius: 16px; background: var(--level1); margin-bottom: 14px; }
+  .group h2 { margin: 0 0 2px; font: 500 16px/1.3 var(--text); }
+  .group > p { margin: 0 0 14px; color: var(--secondary); font-size: 14.5px; }
+  .setting { display: grid; grid-template-columns: 130px minmax(0, 1fr); align-items: center; gap: 14px; margin-bottom: 12px; }
+  .setting > span { color: var(--secondary); font-size: 14.5px; }
+  .setting small { grid-column: 2; margin-top: -6px; color: var(--secondary); font-size: 13px; }
+  select {
+    height: 38px; min-width: 0; padding: 0 34px 0 12px; border-radius: 11px; border: 1px solid var(--rule);
+    background: var(--level0) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5 6 7.5l3-3' fill='none' stroke='%23f7f5f2' stroke-opacity='.6' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 12px center;
+    color: var(--ink); font: 300 15px var(--text); -webkit-appearance: none; appearance: none; outline: none;
+  }
+  select:focus-visible { border-color: rgba(110, 198, 255, 0.6); box-shadow: 0 0 0 3px rgba(110, 198, 255, 0.16); }
+  select:disabled, .segmented button:disabled { opacity: 0.4; }
+  .saved { min-height: 21px; margin: 0 0 12px; font-size: 14px; color: var(--secondary); }
+  .saved.ok { color: var(--good); }
+  .saved.bad { color: var(--alarm); }
+  textarea {
+    display: block; width: 100%; min-height: 220px; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--rule);
+    background: var(--level0); color: var(--ink); font: 300 15px/1.5 var(--text); resize: vertical; outline: none;
+    user-select: text; -webkit-user-select: text;
+  }
+  textarea:focus { border-color: rgba(110, 198, 255, 0.6); box-shadow: 0 0 0 3px rgba(110, 198, 255, 0.16); }
+  textarea::placeholder { color: var(--secondary); }
+  .under { display: flex; align-items: center; gap: 12px; margin: 10px 0 0; }
+  .under .count { margin-right: auto; color: var(--secondary); font-size: 13px; font-variant-numeric: tabular-nums; }
+
+  /* Right: the brand pane. */
+  .pane { position: relative; margin: 12px 12px 12px 0; border-radius: 20px; background: var(--level1); overflow: hidden; display: grid; place-items: center; }
+  .pane canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .pane .glow { position: absolute; inset: 0; background: radial-gradient(55% 40% at 50% 46%, rgba(255, 194, 61, 0.14), transparent 70%); }
+  .pane img { position: relative; width: 176px; height: 176px; filter: drop-shadow(0 18px 40px rgba(0, 0, 0, 0.45)); }
+  .pane .word { position: absolute; left: 0; right: 0; bottom: 34px; text-align: center; font: 500 20px/1 var(--display); letter-spacing: -0.01em; }
+  .pane .word small { display: block; margin-top: 8px; font: 300 14px/1.3 var(--text); color: var(--secondary); letter-spacing: 0; }
+
+</style>
+</head>
+<body>
+  <nav class="sections" id="sections" aria-label="Settings">
+    <span class="wordmark">Settings</span>
+    <button type="button" data-section="general">General</button>
+    <button type="button" data-section="models">Models</button>
+    <button type="button" data-section="instructions">Instructions</button>
+    <button type="button" data-section="keys">API keys</button>
+    <button type="button" data-section="permissions">Permissions</button>
+  </nav>
+  <main class="form">
+    <button class="back" id="back" type="button" hidden>
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      Back
+    </button>
+
+    <div class="steps">
+      <section class="step" data-step="welcome">
+        <h1>Meet Parachute</h1>
+        <p class="lede">Tell it what you need, out loud or in writing, and it does it on your Mac. It clicks, types and reads the app in front of you.</p>
+        <ul class="points">
+          <li>
+            <span class="icon"><svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.6" y="1.5" width="4.8" height="8.4" rx="2.4" fill="currentColor"/><path d="M3.4 7.6a4.6 4.6 0 0 0 9.2 0M8 12.2v2.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
+            <div><strong>Talk or type</strong><span>Ask in your own words. It answers out loud, or quietly if you prefer.</span></div>
+          </li>
+          <li>
+            <span class="icon"><svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 2.6c-.3-.9.6-1.7 1.4-1.4l9 3.2c1 .4 1 1.7 0 2.1l-3.4 1.2a1.3 1.3 0 0 0-.8.8l-1.2 3.4c-.4 1-1.7 1-2.1 0L3.2 2.6Z" fill="currentColor"/></svg></span>
+            <div><strong>Watch it work</strong><span>A yellow cursor shows where it's going, and the notch shows each step.</span></div>
+          </li>
+          <li>
+            <span class="icon"><svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><path d="M5 7V3.5a1.2 1.2 0 0 1 2.4 0V7m0-1.2a1.2 1.2 0 0 1 2.4 0V7m0-.6a1.2 1.2 0 0 1 2.4 0v2.8A5 5 0 0 1 7.2 14H7a4.6 4.6 0 0 1-3.8-2.1L1.9 9.6a1.1 1.1 0 0 1 1.8-1.2L5 9.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+            <div><strong>Take over any time</strong><span>Move the mouse and it lets go. Press Esc twice to stop a task.</span></div>
+          </li>
+        </ul>
+      </section>
+
+      <section class="step" data-step="keys">
+        <h1>Add your OpenAI key</h1>
+        <p class="lede">Parachute talks to OpenAI directly, with your own key. It's kept in your Mac's Keychain.</p>
+        <div class="key" data-provider="openai">
+          <header><h2>OpenAI</h2><span class="tag">Required</span><a data-url="https://platform.openai.com/api-keys">Get a key</a></header>
+          <p>Runs the voice conversation and carries out tasks.</p>
+          <div class="row"><input type="password" spellcheck="false" autocomplete="off" aria-label="OpenAI API key"><button class="quiet" type="button">Test key</button></div>
+          <p class="result" aria-live="polite"></p>
+        </div>
+      </section>
+
+      <section class="step" data-step="permissions">
+        <h1>Let Parachute see and use your Mac</h1>
+        <p class="lede">macOS asks once for each. Parachute only looks at your screen while it's running, and sends what it sees to OpenAI.</p>
+        <div class="perms">
+          <div class="perm" data-perm="screen">
+            <span class="icon"><svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="9" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 14h5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></span>
+            <div><strong>Screen Recording</strong><span>To see what's on your screen.</span></div>
+            <div class="control"></div>
+          </div>
+          <div class="perm" data-perm="accessibility">
+            <span class="icon"><svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 2.6c-.3-.9.6-1.7 1.4-1.4l9 3.2c1 .4 1 1.7 0 2.1l-3.4 1.2a1.3 1.3 0 0 0-.8.8l-1.2 3.4c-.4 1-1.7 1-2.1 0L3.2 2.6Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></span>
+            <div><strong>Accessibility</strong><span>To click, type and read buttons and fields.</span></div>
+            <div class="control"></div>
+          </div>
+          <div class="perm" data-perm="microphone">
+            <span class="icon"><svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.6" y="1.5" width="4.8" height="8.4" rx="2.4" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3.4 7.6a4.6 4.6 0 0 0 9.2 0M8 12.2v2.3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></span>
+            <div><strong>Microphone<small class="optional">Optional</small></strong><span>To hear you. Skip it if you'd rather type.</span></div>
+            <div class="control"></div>
+          </div>
+          <div class="perm" data-perm="input">
+            <span class="icon"><svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="4" width="13" height="8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M4.5 7h.01M7 7h.01M9.5 7h.01M12 7h.01M5 9.5h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></span>
+            <div><strong>Input Monitoring<small class="optional">Optional</small></strong><span>To notice when you take over, and to stop with Esc.</span></div>
+            <div class="control"></div>
+          </div>
+        </div>
+        <div class="reopen" id="reopen">
+          <p id="reopen-text">Allowed Screen Recording already? macOS applies it the next time Parachute opens.</p>
+          <button class="quiet" id="relaunch" type="button">Reopen Parachute</button>
+        </div>
+      </section>
+
+      <section class="step" data-step="general">
+        <h1>General</h1>
+        <p class="lede">Parachute lives in the notch at the top of your screen.</p>
+        <ul class="keys">
+          <li><span><kbd>⌃</kbd><kbd>Space</kbd></span><span>Open the chat and type a request</span></li>
+          <li><span><kbd>⌃</kbd><kbd>⇧</kbd><kbd>Space</kbd></span><span>Pause or resume listening</span></li>
+          <li><span><kbd>esc</kbd><kbd>esc</kbd></span><span>Stop the task in progress</span></li>
+          <li><span><kbd>Move the mouse</kbd></span><span>Take over; Parachute waits for you</span></li>
+        </ul>
+        <span class="label" id="speed-label-2">Pointer speed</span>
+        <div class="segmented speed-choice" role="radiogroup" aria-labelledby="speed-label-2">
+          <button type="button" role="radio" data-speed="deliberate">Deliberate</button>
+          <button type="button" role="radio" data-speed="balanced">Balanced</button>
+          <button type="button" role="radio" data-speed="fast">Fast</button>
+        </div>
+        <p class="hint">How quickly Parachute moves the pointer and types. Slower is easier to follow.</p>
+      </section>
+
+      <section class="step" data-step="models">
+        <h1>Models</h1>
+        <p class="lede">Choose who you talk to and who does the work. Parachute reconnects when you change one, so the next thing you say uses it.</p>
+        <p class="saved" id="models-saved" aria-live="polite"></p>
+        <div class="group">
+          <h2>Voice</h2>
+          <p>The model you talk to. It answers, does quick things itself and hands longer tasks to the assistant.</p>
+          <label class="setting"><span>Model</span><select id="voice-model"></select></label>
+          <label class="setting"><span>Voice</span><select id="voice"></select></label>
+          <div class="setting" id="video-setting"><span id="video-label">Screen video</span>
+            <div class="segmented" id="video-fps" role="radiogroup" aria-labelledby="video-label">
+              <button type="button" role="radio" data-v="off">Off</button>
+              <button type="button" role="radio" data-v="2">2 fps</button>
+              <button type="button" role="radio" data-v="5">5 fps</button>
+              <button type="button" role="radio" data-v="10">10 fps</button>
+              <button type="button" role="radio" data-v="15">15 fps</button>
+            </div>
+            <small>How often GPT-Live sees your screen. Off, it hears you but sees nothing.</small>
+          </div>
+        </div>
+        <div class="group">
+          <h2>Assistant</h2>
+          <p>Carries out tasks that take several steps, on OpenAI.</p>
+          <label class="setting"><span>Model</span><select id="worker-model"></select></label>
+          <div class="setting"><span id="effort-label">Thinking</span>
+            <div class="segmented" id="worker-effort" role="radiogroup" aria-labelledby="effort-label">
+              <button type="button" role="radio" data-v="none">None</button>
+              <button type="button" role="radio" data-v="low">Low</button>
+              <button type="button" role="radio" data-v="medium">Medium</button>
+              <button type="button" role="radio" data-v="high">High</button>
+            </div>
+            <small>More thinking handles harder tasks, and takes longer at every step.</small>
+          </div>
+          <div class="setting"><span id="tier-label">Speed</span>
+            <div class="segmented" id="worker-tier" role="radiogroup" aria-labelledby="tier-label">
+              <button type="button" role="radio" data-v="priority">Priority</button>
+              <button type="button" role="radio" data-v="default">Standard</button>
+            </div>
+            <small>Priority answers faster and costs more.</small>
+          </div>
+          <p class="result" id="worker-check" aria-live="polite"></p>
+        </div>
+      </section>
+
+      <section class="step" data-step="instructions">
+        <h1>Instructions</h1>
+        <p class="lede">What Parachute should always keep in mind: what to call you, the apps you use, things it should never do without asking.</p>
+        <textarea id="instructions" maxlength="4000" spellcheck="true" placeholder="Call me Sam. I use Chrome, not Safari. Never send an email without reading it to me first."></textarea>
+        <div class="under">
+          <span class="count" id="instructions-count"></span>
+          <span class="saved" id="instructions-saved" aria-live="polite"></span>
+          <button class="primary" id="save-instructions" type="button" disabled>Save</button>
+        </div>
+      </section>
+
+      <section class="step" data-step="ready">
+        <h1>You're all set</h1>
+        <p class="lede">Parachute lives in the notch at the top of your screen. Point at it to see the conversation.</p>
+        <ul class="keys">
+          <li><span><kbd>⌃</kbd><kbd>Space</kbd></span><span>Open the chat and type a request</span></li>
+          <li><span><kbd>esc</kbd><kbd>esc</kbd></span><span>Stop the task in progress</span></li>
+          <li><span><kbd>Move the mouse</kbd></span><span>Take over; Parachute waits for you</span></li>
+        </ul>
+        <span class="label" id="speed-label">Pointer speed</span>
+        <div class="segmented speed-choice" id="speed" role="radiogroup" aria-labelledby="speed-label">
+          <button type="button" role="radio" data-speed="deliberate">Deliberate</button>
+          <button type="button" role="radio" data-speed="balanced">Balanced</button>
+          <button type="button" role="radio" data-speed="fast">Fast</button>
+        </div>
+        <p class="hint">How quickly Parachute moves the pointer and types. Slower is easier to follow.</p>
+      </section>
+    </div>
+
+    <div class="actions">
+      <span class="note" id="note"></span>
+      <button class="primary" id="next" type="button">Get started</button>
+    </div>
+  </main>
+
+  <aside class="pane" aria-hidden="true">
+    <canvas id="plume"></canvas>
+    <div class="glow"></div>
+    <img src="{{ICON}}" alt="">
+    <div class="word">Parachute<small id="caption">Your Mac, on autopilot</small></div>
+  </aside>
+
+<script>
+/*PARACHUTE_JS*/
+
+const STEPS = ["welcome", "keys", "permissions", "ready"];
+const CAPTIONS = {
+  welcome: "Your Mac, on autopilot",
+  keys: "Your key",
+  permissions: "Sees and uses only what you allow",
+  ready: "Ready when you are",
+};
+const REQUIRED_PERMS = ["screen", "accessibility"];
+
+const state = {
+  step: "welcome",
+  keys: {},           // provider -> { saved, required }
+  perms: {},          // name -> granted
+  asked: new Set(),   // permissions the user has clicked Allow for
+  running: false,
+  speed: "fast",
+  testing: null,
+  settings: null,     // the model choices and their defaults
+  catalog: null,      // what OpenAI offers this key
+};
+const SECTIONS = ["general", "models", "instructions", "keys", "permissions"];
+
+function show(step) {
+  state.step = step;
+  for (const s of document.querySelectorAll(".step")) s.classList.toggle("current", s.dataset.step === step);
+  for (const b of $("sections").querySelectorAll("button")) b.setAttribute("aria-current", String(b.dataset.section === step));
+  $("caption").textContent = CAPTIONS[step] ?? "";
+  render();
+}
+
+function canContinue() {
+  if (state.step === "keys") return Object.values(state.keys).every((k) => !k.required || k.saved);
+  if (state.step === "permissions") return REQUIRED_PERMS.every((p) => state.perms[p]);
+  return true;
+}
+
+function render() {
+  const index = STEPS.indexOf(state.step);
+  $("back").hidden = index === 0;
+  const last = index === STEPS.length - 1;
+  $("next").textContent = index === 0 ? "Get started" : last ? (state.running ? "Done" : "Start Parachute") : "Continue";
+  $("next").disabled = !canContinue();
+  let note = "";
+  if (state.step === "keys" && !canContinue()) note = "Add the required key to continue.";
+  if (state.step === "permissions" && !canContinue()) note = "Screen Recording and Accessibility are needed.";
+  $("note").textContent = note;
+  renderKeys();
+  renderPerms();
+  for (const group of document.querySelectorAll(".speed-choice")) {
+    for (const b of group.children) b.setAttribute("aria-checked", String(b.dataset.speed === state.speed));
+  }
+  renderModels();
+}
+
+// ---- Keys ------------------------------------------------------------------
+
+function renderKeys() {
+  for (const card of document.querySelectorAll(".key")) {
+    const k = state.keys[card.dataset.provider];
+    if (!k) continue;
+    const tag = card.querySelector(".tag");
+    tag.textContent = k.required ? "Required" : "Optional";
+    tag.classList.toggle("required", k.required);
+    const input = card.querySelector("input");
+    input.placeholder = k.saved ? "Saved in Keychain. Paste a new key to replace it." : "Paste your key";
+    const button = card.querySelector("button");
+    const testing = state.testing === card.dataset.provider;
+    button.disabled = testing || (!input.value.trim() && !k.saved);
+    button.textContent = testing ? "Checking…" : input.value.trim() ? "Save and test" : "Test key";
+  }
+}
+
+function result(provider, kind, text) {
+  const el = document.querySelector(`.key[data-provider="${provider}"] .result`);
+  el.className = `result ${kind}`;
+  el.textContent = text;
+}
+
+for (const card of document.querySelectorAll(".key")) {
+  const provider = card.dataset.provider;
+  const input = card.querySelector("input");
+  const test = () => {
+    if (state.testing) return;
+    state.testing = provider;
+    result(provider, "", "Checking with OpenAI…");
+    post({ t: "test", provider, key: input.value.trim() });
+    render();
+  };
+  input.addEventListener("input", render);
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !card.querySelector("button").disabled) test(); });
+  card.querySelector("button").addEventListener("click", test);
+  card.querySelector("a").addEventListener("click", (e) => post({ t: "open", url: e.currentTarget.dataset.url }));
+}
+
+// ---- Permissions -----------------------------------------------------------
+
+const CHECK = `<svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+function renderPerms() {
+  for (const row of document.querySelectorAll(".perm")) {
+    const name = row.dataset.perm, granted = !!state.perms[name];
+    row.classList.toggle("granted", granted);
+    const control = row.querySelector(".control");
+    const want = granted ? "granted" : state.asked.has(name) ? "settings" : "allow";
+    if (control.dataset.shows === want) continue;
+    control.dataset.shows = want;
+    if (granted) { control.innerHTML = `<span class="allowed">${CHECK}Allowed</span>`; continue; }
+    const button = document.createElement("button");
+    button.className = "quiet";
+    button.type = "button";
+    button.textContent = want === "settings" ? "Open Settings" : "Allow";
+    button.addEventListener("click", () => {
+      if (want === "settings") return post({ t: "settings", name });
+      state.asked.add(name);
+      post({ t: "allow", name });
+      render();
+    });
+    control.replaceChildren(button);
+  }
+  $("reopen").classList.toggle("shown", state.asked.has("screen") && !state.perms.screen);
+}
+
+$("relaunch").addEventListener("click", () => post({ t: "relaunch" }));
+
+// ---- Ready -----------------------------------------------------------------
+
+for (const b of document.querySelectorAll(".speed-choice button")) {
+  b.addEventListener("click", () => { state.speed = b.dataset.speed; post({ t: "speed", v: state.speed }); render(); });
+}
+
+// ---- Models ----------------------------------------------------------------
+
+// A picker's choices: the default, then what OpenAI offers. A choice saved
+// earlier stays listed even if OpenAI no longer offers it.
+function fill(id, offered, current, fallback) {
+  const select = $(id);
+  const choices = [...new Set([current, ...(offered ?? [])].filter((v) => v && v !== fallback))];
+  const sig = JSON.stringify([choices, current, fallback]);
+  if (select.dataset.sig === sig) return;
+  select.dataset.sig = sig;
+  const option = (value, label) => Object.assign(document.createElement("option"), { value, textContent: label });
+  select.replaceChildren(option("", `${fallback} (default)`), ...choices.map((c) => option(c, c)));
+  select.value = current || "";
+}
+
+function choose(id, value) {
+  for (const b of $(id).children) b.setAttribute("aria-checked", String(b.dataset.v === value));
+}
+
+function renderModels() {
+  const s = state.settings;
+  if (!s) return;
+  const d = s.defaults, c = state.catalog ?? {};
+  fill("voice-model", c.voiceModels, s.voiceModel, d.voiceModel);
+  fill("voice", c.voices, s.voice, d.voice);
+  $("video-setting").hidden = !(s.voiceModel || d.voiceModel).startsWith("gpt-live");
+  choose("video-fps", s.videoFps);
+  fill("worker-model", c.workerModels, s.workerModel, d.workerModel);
+  choose("worker-effort", s.workerEffort);
+  choose("worker-tier", s.workerTier);
+}
+
+function saved(id, kind, text) {
+  $(id).className = `saved ${kind}`;
+  $(id).textContent = text;
+}
+
+// Saves a choice; Parachute restarts the voice session to use it.
+function setPref(key, value) {
+  post({ t: "pref", key, value });
+  if (state.running) saved(key === "customInstructions" ? "instructions-saved" : "models-saved", "ok", "Saved. Parachute is reconnecting to use it.");
+}
+
+function checkWorker() {
+  const el = $("worker-check");
+  el.className = "result";
+  el.textContent = "Checking the assistant with OpenAI…";
+  post({ t: "check_worker" });
+}
+
+$("voice-model").addEventListener("change", (e) => {
+  state.settings.voiceModel = e.target.value;
+  setPref("voiceModel.openai", e.target.value);
+});
+$("voice").addEventListener("change", (e) => {
+  state.settings.voice = e.target.value;
+  setPref("voice.openai", e.target.value);
+});
+$("worker-model").addEventListener("change", (e) => {
+  state.settings.workerModel = e.target.value;
+  setPref("workerModel", e.target.value);
+  checkWorker();
+});
+for (const [id, key, field] of [["video-fps", "videoFps", "videoFps"], ["worker-effort", "workerEffort", "workerEffort"], ["worker-tier", "workerTier", "workerTier"]]) {
+  for (const b of $(id).children) {
+    b.addEventListener("click", () => {
+      if (state.settings[field] === b.dataset.v) return;
+      state.settings[field] = b.dataset.v;
+      setPref(key, b.dataset.v);
+      if (id.startsWith("worker")) checkWorker();
+      render();
+    });
+  }
+}
+
+// ---- Instructions ----------------------------------------------------------
+
+function renderInstructions() {
+  const text = $("instructions").value;
+  $("instructions-count").textContent = `${text.length} of 4000 characters`;
+  $("save-instructions").disabled = text.trim() === (state.settings?.instructions ?? "").trim();
+}
+$("instructions").addEventListener("input", () => { saved("instructions-saved", "", ""); renderInstructions(); });
+$("save-instructions").addEventListener("click", () => {
+  const text = $("instructions").value.trim();
+  state.settings.instructions = text;
+  setPref("customInstructions", text);
+  renderInstructions();
+});
+
+for (const b of $("sections").querySelectorAll("button")) b.addEventListener("click", () => show(b.dataset.section));
+
+// ---- Navigation ------------------------------------------------------------
+
+$("back").addEventListener("click", () => show(STEPS[Math.max(0, STEPS.indexOf(state.step) - 1)]));
+$("next").addEventListener("click", () => {
+  const index = STEPS.indexOf(state.step);
+  if (index === STEPS.length - 1) return post({ t: "finish" });
+  show(STEPS[index + 1]);
+});
+
+// ---- Messages from Parachute -----------------------------------------------
+
+let opened = false;
+const handlers = {
+  status: (m) => {
+    state.keys = m.keys;
+    state.perms = m.perms;
+    state.running = m.running;
+    state.speed = m.speed;
+    const first = !state.settings;
+    state.settings = m.settings;
+    if (first) { $("instructions").value = m.settings.instructions; renderInstructions(); }
+    document.body.classList.toggle("settings", m.running);
+    if (!m.bundled) {
+      $("reopen-text").textContent = "Allowed Screen Recording already? Quit Parachute and start it again to finish.";
+      $("relaunch").hidden = true;
+    }
+    if (!opened) { opened = true; show(m.running ? "general" : m.start ?? "welcome"); }
+  },
+  catalog: (m) => { state.catalog = m; },
+  section: (m) => { if (state.running && SECTIONS.includes(m.v)) show(m.v); },
+  checked: (m) => {
+    const el = $("worker-check");
+    el.className = `result ${m.ok ? "ok" : "bad"}`;
+    el.textContent = m.ok ? `${m.model} works.` : `${m.model} didn't answer: ${m.error}`;
+  },
+  key: (m) => {
+    state.testing = null;
+    if (m.ok) {
+      state.keys[m.provider].saved = true;
+      document.querySelector(`.key[data-provider="${m.provider}"] input`).value = "";
+      result(m.provider, "ok", m.saved ? "Key works. Saved in your Keychain." : "Key works.");
+    } else {
+      result(m.provider, "bad", m.error);
+    }
+  },
+};
+
+window.parachute = {
+  receive(message) {
+    handlers[message.t]?.(message);
+    render();
+  },
+};
+
+function target() {
+  const t = { welcome: 0.55, keys: 0.85, permissions: 0.2, ready: 1 }[state.step] ?? 0.5;
+  return [state.step === "ready" ? 1.05 : 0.8, t, state.step === "ready"];
+}
+thermal($("plume"), { x: 0.5, target });
+show("welcome");
+post({ t: "ready" });
+</script>
+</body>
+</html>

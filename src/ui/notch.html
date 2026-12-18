@@ -1,0 +1,670 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parachute</title>
+<style>
+/*PARACHUTE_CSS*/
+  :root {
+    --notch-w: 185px;
+    --notch-h: 32px;
+    --shoulder: 10px;
+    --ease: cubic-bezier(0.32, 0.9, 0.3, 1.04);
+  }
+  html, body { height: 100%; background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; }
+
+  /* One black shape that grows out of the notch. Its top edge meets the
+     screen's, so it reads as part of the hardware. */
+  .island {
+    position: absolute; top: 0; left: 50%; transform: translateX(-50%);
+    width: calc(var(--notch-w) + 84px); height: var(--notch-h);
+    background: #000; border-radius: 0 0 12px 12px;
+    transition: width 0.42s var(--ease), height 0.42s var(--ease), border-radius 0.42s var(--ease);
+  }
+  .island[data-mode="peek"] { border-radius: 0 0 18px 18px; }
+  .island[data-mode="open"] { border-radius: 0 0 24px 24px; }
+  .shoulder { position: absolute; top: 0; width: var(--shoulder); height: var(--shoulder); }
+  .shoulder.left { left: calc(-1 * var(--shoulder)); background: radial-gradient(circle at 0 100%, transparent var(--shoulder), #000 calc(var(--shoulder) + 0.5px)); }
+  .shoulder.right { right: calc(-1 * var(--shoulder)); background: radial-gradient(circle at 100% 100%, transparent var(--shoulder), #000 calc(var(--shoulder) + 0.5px)); }
+  .clip { position: absolute; inset: 0; overflow: hidden; border-radius: inherit; }
+
+  .bar {
+    position: absolute; top: 0; left: 0; right: 0; height: var(--notch-h);
+    display: grid; grid-template-columns: minmax(0, 1fr) var(--notch-w) minmax(0, 1fr); align-items: center;
+  }
+  .wing { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .wing.left { padding-left: 14px; }
+  .wing.right { justify-content: flex-end; padding-right: 14px; }
+
+  .island .mark { width: 19px; height: 19px; flex: none; color: var(--pearl); transition: color 0.4s, filter 0.4s; }
+  .island.tone-sky .mark { color: #dff2ff; filter: drop-shadow(0 0 5px rgba(110, 198, 255, 0.85)); }
+  .island.tone-canopy .mark { color: #fff1cc; filter: drop-shadow(0 0 5px rgba(255, 194, 61, 0.85)); }
+  .island.tone-dim .mark { color: rgba(244, 246, 250, 0.45); }
+
+  .meter { display: flex; align-items: center; gap: 2.5px; height: 16px; }
+  .meter i { display: block; width: 3px; height: 3px; border-radius: 2px; background: var(--pearl); opacity: 0.5; }
+  .island.tone-sky .meter i { background: var(--sky); opacity: 1; }
+  .island.tone-canopy .meter i { background: var(--canopy); opacity: 1; }
+  .muted-glyph { display: none; width: 15px; height: 15px; color: rgba(244, 246, 250, 0.55); }
+  .island.mic-off:not(.tone-canopy) .meter { display: none; }
+  .island.mic-off:not(.tone-canopy) .muted-glyph { display: block; }
+
+  .close, .more {
+    width: 22px; height: 22px; border-radius: 50%; display: none; place-items: center; padding: 0;
+    background: rgba(255, 255, 255, 0.1); color: var(--secondary);
+  }
+  .close:hover, .more:hover { background: rgba(255, 255, 255, 0.18); color: var(--ink); }
+  .island[data-mode="open"] :is(.close, .more) { display: grid; }
+
+  /* Peek: one live line under the notch. */
+  .peek {
+    position: absolute; top: var(--notch-h); left: 50%; transform: translateX(-50%);
+    width: var(--peek-w, 400px); padding: 4px 20px 14px;
+    display: flex; align-items: flex-start; gap: 10px;
+    opacity: 0; transition: opacity 0.2s;
+  }
+  .island[data-mode="peek"] .peek { opacity: 1; transition: opacity 0.3s 0.12s; }
+  .peek .dot { flex: none; width: 7px; height: 7px; margin-top: 7px; border-radius: 50%; background: var(--canopy); }
+  .peek.you .dot { background: var(--sky); }
+  .peek.alarm .dot { background: var(--alarm); }
+  .peek p {
+    flex: 1; margin: 0; font-size: 14px; line-height: 1.45; color: var(--ink);
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .peek.alarm p { color: #ffd2cc; }
+  .peek .meta { flex: none; margin-top: 2px; font-size: 12.5px; color: var(--secondary); font-variant-numeric: tabular-nums; }
+  .peek .meta:empty { display: none; }
+
+  /* Open: the conversation. */
+  .panel {
+    position: absolute; top: var(--notch-h); left: 50%; transform: translateX(-50%);
+    width: var(--open-w, 460px); padding: 2px 16px 16px;
+    display: flex; flex-direction: column; gap: 12px;
+    opacity: 0; pointer-events: none; transition: opacity 0.18s;
+  }
+  .island[data-mode="open"] .panel { opacity: 1; pointer-events: auto; transition: opacity 0.3s 0.14s; }
+  canvas {
+    position: absolute; top: 0; left: 0; width: 100%; height: 200px; display: none;
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 25%, #000 60%, transparent);
+  }
+  .island[data-mode="open"] canvas { display: block; }
+
+  .status { position: relative; padding: 14px 4px 4px; }
+  .status h1 { margin: 0; font: 500 21px/1.15 var(--display); letter-spacing: -0.005em; }
+  .status p { margin: 5px 0 0; color: var(--secondary); font-size: 13.5px; }
+
+  .task {
+    position: relative; display: flex; flex-direction: column; max-height: 230px;
+    padding: 13px 14px 12px; border-radius: 14px;
+    background: rgba(255, 194, 61, 0.07); border: 1px solid rgba(255, 194, 61, 0.2);
+  }
+  .task[hidden] { display: none; }
+  .task.ended { background: var(--faint); border-color: var(--rule); }
+  .task .ask {
+    flex: none; margin: 0 0 9px; font-weight: 500; font-size: 14.5px; line-height: 1.35;
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .trail { flex: 1 1 auto; min-height: 0; overflow-y: auto; list-style: none; margin: 0; padding: 0 0 0 17px; }
+  .trail li { position: relative; padding: 1px 0 5px; color: var(--secondary); font-size: 13px; }
+  .trail li::before { content: ""; position: absolute; left: -14px; top: 0; bottom: 0; width: 1px; background: var(--rule); }
+  .trail li::after { content: ""; position: absolute; left: -16.5px; top: 7px; width: 6px; height: 6px; border-radius: 50%; background: var(--secondary); }
+  .trail li:last-child { color: var(--ink); }
+  .trail li:last-child::after { background: var(--canopy); }
+  .task.running .trail li:last-child::after { animation: beat 1.4s ease-in-out infinite; }
+  .trail li.said { font-style: italic; }
+  @keyframes beat { 50% { box-shadow: 0 0 0 4px rgba(255, 194, 61, 0.2); } }
+  .task .foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; }
+  .task .state { color: var(--secondary); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  .task .state.alarm { color: var(--alarm); }
+  .task .outcome {
+    flex: none; margin: 6px 0 0; color: var(--secondary); font-size: 13px;
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .task .outcome:empty { display: none; }
+  .stop { height: 28px; padding: 0 12px; border-radius: 999px; background: rgba(255, 122, 107, 0.15); color: var(--alarm); font-size: 13px; }
+  .stop:hover { background: rgba(255, 122, 107, 0.26); }
+  .stop[hidden] { display: none; }
+
+  .talk { position: relative; max-height: 230px; overflow-y: auto; list-style: none; margin: 0; padding: 0 4px; }
+  .talk li { margin: 0 0 11px; }
+  .talk .who { display: block; font-size: 12px; font-weight: 500; margin-bottom: 1px; }
+  .talk .you .who { color: var(--sky); }
+  .talk .parachute .who { color: var(--canopy); }
+  .talk .words { font-size: 15px; line-height: 1.5; user-select: text; -webkit-user-select: text; }
+  .talk .act { color: var(--secondary); font-size: 13px; margin-top: -5px; padding-left: 12px; position: relative; }
+  .talk .act::before { content: ""; position: absolute; left: 1px; top: 7px; width: 5px; height: 5px; border-radius: 50%; background: var(--canopy); }
+  .talk .empty { color: var(--secondary); font-size: 14px; }
+  .talk .ignored .who { color: var(--secondary); }
+  .talk .ignored .words { color: var(--secondary); }
+  ::-webkit-scrollbar { width: 6px; }
+  ::-webkit-scrollbar-thumb { background: var(--rule); border-radius: 3px; }
+
+  .compose { position: relative; display: flex; align-items: center; gap: 6px; margin: 0; padding: 5px; border-radius: 14px; background: var(--level1); border: 1px solid var(--rule); }
+  .compose:focus-within { border-color: rgba(110, 198, 255, 0.55); }
+  .compose input {
+    flex: 1; min-width: 0; height: 32px; padding: 0 4px; border: 0; background: transparent; color: var(--ink);
+    font: 300 15px var(--text); outline: none; user-select: text; -webkit-user-select: text;
+  }
+  .compose input::placeholder { color: var(--secondary); }
+  .compose input:focus-visible { outline: none; }
+  .round { flex: none; width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; padding: 0; }
+  .mic { background: transparent; color: var(--sky); }
+  .mic:hover { background: var(--faint); }
+  .mic[aria-checked="false"] { color: var(--secondary); }
+  .mic .off { display: none; }
+  .mic[aria-checked="false"] .on { display: none; }
+  .mic[aria-checked="false"] .off { display: block; }
+  .send { background: var(--ink); color: var(--level0); }
+  .send:disabled { background: var(--faint); color: var(--secondary); }
+
+  .footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 2px; }
+  .toggle { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 10px 0 8px; border-radius: 999px; background: transparent; color: var(--secondary); font-size: 13px; }
+  .toggle:hover { background: var(--faint); }
+  .toggle[aria-checked="true"] { color: var(--ink); }
+  .toggle .knob { width: 24px; height: 14px; border-radius: 7px; background: var(--level3); position: relative; transition: background-color 0.15s; }
+  .toggle .knob::after { content: ""; position: absolute; top: 2px; left: 2px; width: 10px; height: 10px; border-radius: 50%; background: var(--ink); transition: transform 0.15s; }
+  .toggle[aria-checked="true"] .knob { background: var(--canopy); }
+  .toggle[aria-checked="true"] .knob::after { transform: translateX(10px); background: var(--level0); }
+  .keys { color: var(--secondary); font-size: 12.5px; }
+  .chip { height: 26px; max-width: 170px; padding: 0 10px; border-radius: 999px; background: var(--faint); color: var(--secondary); font: 400 12.5px var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chip:hover { color: var(--ink); background: rgba(247, 245, 242, 0.12); }
+  .chip[hidden] { display: none; }
+  kbd { font: 500 11.5px var(--text); padding: 1px 5px; border-radius: 5px; background: var(--faint); border: 1px solid var(--rule); }
+</style>
+</head>
+<body>
+  <div class="island tone-dim" id="island" data-mode="compact">
+    <span class="shoulder left"></span><span class="shoulder right"></span>
+    <div class="clip">
+      <canvas id="plume" aria-hidden="true"></canvas>
+      <div class="bar">
+        <div class="wing left"><span class="mark" aria-hidden="true"><!--MARK--></span></div>
+        <div></div>
+        <div class="wing right">
+          <span class="meter" id="meter" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <svg class="muted-glyph" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.2a2 2 0 0 1 4 0V7M10 9.4A2 2 0 0 1 6 8.2V7M3.6 7.5a4.4 4.4 0 0 0 7.2 3.4M12.4 7.5c0 .6-.1 1.1-.3 1.6M8 12v2M2.5 2.5l11 11" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+          <button class="more" id="more" type="button" aria-label="Settings and quit" aria-haspopup="menu">
+            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><circle cx="2" cy="6" r="1.2" fill="currentColor"/><circle cx="6" cy="6" r="1.2" fill="currentColor"/><circle cx="10" cy="6" r="1.2" fill="currentColor"/></svg>
+          </button>
+          <button class="close" id="close" type="button" aria-label="Minimize">
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M2 2l6 6M8 2 2 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="peek" id="peek" aria-live="polite"><span class="dot"></span><p id="peek-text"></p><span class="meta" id="peek-meta"></span></div>
+
+      <div class="panel" id="panel">
+        <div class="status" aria-live="polite">
+          <h1 id="title">Connecting</h1>
+          <p id="hint">Starting the voice session.</p>
+        </div>
+        <section class="task" id="task" hidden aria-label="Current task">
+          <p class="ask" id="ask"></p>
+          <ol class="trail" id="trail"></ol>
+          <p class="outcome" id="outcome"></p>
+          <div class="foot">
+            <span class="state" id="state"></span>
+            <button class="stop" id="stop" type="button">Stop task</button>
+          </div>
+        </section>
+        <ol class="talk" id="talk" aria-label="Conversation">
+          <li class="empty" id="empty">Say what you need, or type it. Parachute works in the app in front.</li>
+        </ol>
+        <form class="compose" id="compose" autocomplete="off">
+          <button class="round mic" id="mic" type="button" role="switch" aria-checked="true" aria-label="Listening" title="Pause listening (⌃⇧Space)">
+            <svg class="on" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.6" y="1.5" width="4.8" height="8.4" rx="2.4" fill="currentColor"/><path d="M3.4 7.6a4.6 4.6 0 0 0 9.2 0M8 12.2v2.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            <svg class="off" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.6 4a2.4 2.4 0 0 1 4.8 0v3.4M10.2 9.4a2.4 2.4 0 0 1-4.6-1V7M3.4 7.6a4.6 4.6 0 0 0 7.6 3.5M12.6 7.6c0 .5-.1 1-.2 1.4M8 12.2v2.3M2.5 2.5l11 11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          </button>
+          <input id="request" type="text" placeholder="Ask Parachute to do something" aria-label="Request" spellcheck="false">
+          <button class="round send" id="send" type="submit" aria-label="Send" disabled>
+            <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M7 11.5V2.5M3 6.5l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </form>
+        <div class="footer">
+          <button class="toggle" id="voice" type="button" role="switch" aria-checked="true"><span class="knob"></span>Spoken replies</button>
+          <button class="chip" id="models" type="button" title="Choose models in Settings" hidden></button>
+          <span class="keys"><kbd>esc</kbd> <kbd>esc</kbd> stops</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+/*PARACHUTE_JS*/
+
+const PEEK_W = 400, OPEN_W = 460, WING = 42, MAX_OPEN_H = 600, SHOULDER = 10;
+const PEEK_FOR = 4500, CLOSE_AFTER = 450;
+
+const state = {
+  geometry: { notchWidth: 185, notchHeight: 32 },
+  phase: "connecting",
+  mic: 0, out: 0, lastHeard: -Infinity, lastPlayed: -Infinity,
+  micOn: true, voice: true,
+  task: null,          // { status, started, timer }
+  reply: null,         // the reply element still being written
+  replyText: "",
+  hovered: false, pinned: false,
+  peek: null,          // { text, kind, until }
+  activity: null,      // what the agent is doing this moment, from the overlay
+  error: null,         // why the session ended, if it did
+};
+
+// ---- Status ----------------------------------------------------------------
+
+function speaking() {
+  return performance.now() - state.lastPlayed < 450 || (state.phase === "speaking" && !state.voice);
+}
+
+function talking() {
+  return state.micOn && performance.now() - state.lastHeard < 300;
+}
+
+function title() {
+  if (state.error) return "Parachute stopped";
+  if (state.phase === "connecting") return "Connecting";
+  if (speaking()) return state.voice ? "Speaking" : "Replying";
+  if (state.phase === "hearing") return "Hearing you";
+  if (state.phase === "thinking") return "Thinking";
+  if (state.task?.status === "running") return "Working on it";
+  if (!state.micOn) return "Paused";
+  return "Listening";
+}
+
+function hint() {
+  if (state.error) return `${state.error} Fix it in Settings, in the ⋯ menu; Parachute reconnects when you do.`;
+  if (state.phase === "connecting") return "Starting the voice session.";
+  if (!state.micOn) return "Parachute isn't listening. Press ⌃⇧Space or the microphone to resume, or type below.";
+  if (state.task?.status === "running") return "Move the mouse to take over, or press Esc twice to stop.";
+  if (!state.voice) return "Replies show here without sound.";
+  return "Talk, or type a request below. ⌃⇧Space pauses listening.";
+}
+
+function tone() {
+  if (state.error || state.phase === "connecting") return "dim";
+  if (speaking() || state.task?.status === "running") return "canopy";
+  if (talking() || state.phase === "hearing") return "sky";
+  if (!state.micOn) return "dim";
+  return "idle";
+}
+
+// ---- Shape -----------------------------------------------------------------
+
+const island = $("island");
+let shown = { w: 0, h: 0 }, settleTimer = 0;
+
+function mode() {
+  if (state.hovered || state.pinned) return "open";
+  if (state.error || state.activity || state.task?.status === "running" || (state.peek && performance.now() < state.peek.until)) return "peek";
+  return "compact";
+}
+
+// The window grows before the shape does and shrinks after it, so the shape
+// is never clipped and the window never covers more than it has to.
+function resize(w, h) {
+  const sw = w + 2 * SHOULDER, sh = Math.ceil(h);
+  if (sw === shown.w && sh === shown.h) return;
+  clearTimeout(settleTimer);
+  post({ t: "size", w: Math.max(sw, shown.w), h: Math.max(sh, shown.h) });
+  settleTimer = setTimeout(() => post({ t: "size", w: sw, h: sh }), 460);
+  shown = { w: sw, h: sh };
+}
+
+function layout() {
+  const g = state.geometry, m = mode();
+  if (island.dataset.mode !== m) island.dataset.mode = m;
+  let w = g.notchWidth + 2 * WING, h = g.notchHeight;
+  if (m === "peek") { w = Math.max(w, PEEK_W); h += $("peek").offsetHeight; }
+  if (m === "open") { w = Math.max(w, OPEN_W); h = Math.min(MAX_OPEN_H, h + $("panel").offsetHeight); }
+  island.style.width = `${w}px`;
+  island.style.height = `${h}px`;
+  resize(w, h);
+}
+
+// ---- Peek ------------------------------------------------------------------
+
+function elapsed(ms) {
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${s} s` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function peek(text, kind = "agent", forMs = PEEK_FOR) {
+  if (!text?.trim()) return;
+  state.peek = { text: text.trim(), kind, until: performance.now() + forMs };
+}
+
+// What the line under the notch says: the live action first, then the task,
+// then the latest thing said.
+function renderPeek() {
+  let text = "", kind = "agent", meta = "";
+  const live = state.peek && performance.now() < state.peek.until ? state.peek : null;
+  if (state.error) {
+    text = `Stopped: ${state.error}`;
+    kind = "alarm";
+  } else if (state.activity) {
+    text = state.activity;
+    if (/ in \d+…/.test(text)) kind = "alarm";
+  } else if (live && live.kind !== "agent") {
+    ({ text, kind } = live);
+  } else if (state.task?.status === "running") {
+    text = live?.text ?? state.task.latest ?? state.task.ask;
+  } else if (live) {
+    ({ text, kind } = live);
+  }
+  if (state.task?.status === "running") meta = elapsed(performance.now() - state.task.started);
+  $("peek").className = `peek ${kind}`;
+  if ($("peek-text").textContent !== text) $("peek-text").textContent = text;
+  if ($("peek-meta").textContent !== meta) $("peek-meta").textContent = meta;
+}
+
+// ---- Conversation ----------------------------------------------------------
+
+const talk = $("talk");
+
+function stickToBottom(list, add) {
+  const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+  add();
+  if (atBottom) list.scrollTop = list.scrollHeight;
+}
+
+function line(kind, who) {
+  $("empty")?.remove();
+  const li = document.createElement("li");
+  li.className = kind;
+  if (who) {
+    const name = document.createElement("span");
+    name.className = "who";
+    name.textContent = who;
+    const words = document.createElement("div");
+    words.className = "words";
+    li.append(name, words);
+  }
+  stickToBottom(talk, () => talk.append(li));
+  return li;
+}
+
+// What the user said is often transcribed after the reply has begun, so it
+// goes above a reply still coming in.
+function heard(text) {
+  const you = line("you", "You");
+  you.querySelector(".words").textContent = text.trim();
+  if (state.reply) talk.insertBefore(you, state.reply.parentElement);
+  state.lastYou = you;
+  // The model may decide the speech was not for it before its transcript arrives.
+  if (state.ignoreNext) { state.ignoreNext = false; return markIgnored(you); }
+  peek(text, "you", 2500);
+}
+
+function markIgnored(you) {
+  you.classList.add("ignored");
+  you.querySelector(".who").textContent = "Not for Parachute";
+  if (state.peek?.kind === "you") state.peek = null;
+}
+
+// Speech Parachute let pass: the latest line if nothing answered it yet,
+// otherwise the one still being transcribed.
+function ignored() {
+  const you = state.lastYou;
+  if (you && !you.dataset.answered && !you.classList.contains("ignored")) markIgnored(you);
+  else state.ignoreNext = true;
+}
+
+function said(text) {
+  if (!state.reply) {
+    if (!text.trim()) return;
+    if (state.lastYou) state.lastYou.dataset.answered = "1";
+    state.reply = line("parachute", "Parachute").querySelector(".words");
+    state.replyText = "";
+    text = text.trimStart();
+  }
+  state.replyText += text;
+  stickToBottom(talk, () => { state.reply.textContent += text; });
+  // Captions: the end of what is being said, a sentence or so.
+  const tail = state.replyText.length > 140 ? "…" + state.replyText.slice(-140).replace(/^\S*\s/, "") : state.replyText;
+  peek(tail);
+}
+
+// ---- Task ------------------------------------------------------------------
+
+const trail = $("trail");
+
+function startTask(text) {
+  endTimer();
+  state.task = { status: "running", started: performance.now(), ask: text, latest: null };
+  $("task").hidden = false;
+  $("task").className = "task running";
+  $("ask").textContent = text;
+  trail.replaceChildren();
+  $("outcome").textContent = "";
+  $("stop").hidden = false;
+  const tick = () => { $("state").textContent = `Working for ${elapsed(performance.now() - state.task.started)}`; };
+  tick();
+  state.task.timer = setInterval(tick, 1000);
+}
+
+function endTimer() {
+  if (state.task?.timer) clearInterval(state.task.timer);
+}
+
+function addToTrail(text, className) {
+  const li = document.createElement("li");
+  if (className) li.className = className;
+  li.textContent = text;
+  stickToBottom(trail, () => trail.append(li));
+  state.task.latest = text;
+}
+
+function step(text) {
+  if (!text?.trim()) return;
+  if (state.task?.status === "running") return addToTrail(text);
+  line("act").textContent = text;
+}
+
+function narrate(text) {
+  if (state.task?.status !== "running" || !text?.trim()) return;
+  addToTrail(text, "said");
+}
+
+const OUTCOMES = {
+  done: (t) => `Done in ${elapsed(t)}`,
+  needs_user: () => "Needs your answer",
+  failed: () => "Couldn't finish",
+  stopped: () => "Stopped",
+};
+
+function endTask(status, text) {
+  if (!state.task || state.task.status !== "running") return;
+  endTimer();
+  state.task.status = status;
+  $("task").className = "task ended";
+  $("stop").hidden = true;
+  const outcome = (OUTCOMES[status] ?? OUTCOMES.done)(performance.now() - state.task.started);
+  $("state").textContent = outcome;
+  $("state").classList.toggle("alarm", status === "failed");
+  $("outcome").textContent = status === "stopped" ? "" : text;
+  peek(status === "stopped" ? outcome : text || outcome, status === "failed" ? "alarm" : "agent");
+}
+
+// ---- Messages from Parachute -----------------------------------------------
+
+function activity(text) {
+  // "Listening" is the overlay's word for idle, and the phase already says so.
+  const idle = !text || text === "Listening" || text.startsWith("Connecting");
+  if (text === "Stopped") { state.activity = null; peek("Stopped", "agent", 2500); return; }
+  state.activity = idle ? null : text;
+}
+
+const handlers = {
+  geometry: (m) => {
+    state.geometry = m;
+    document.documentElement.style.setProperty("--notch-w", `${m.notchWidth}px`);
+    document.documentElement.style.setProperty("--notch-h", `${m.notchHeight}px`);
+  },
+  phase: (m) => {
+    state.phase = m.v;
+    // A new session has started: whatever stopped the last one is past.
+    if (m.v === "connecting") state.error = null;
+  },
+  models: (m) => {
+    $("models").hidden = false;
+    $("models").textContent = m.voice;
+    $("models").title = `Talking to ${m.voice}; tasks by ${m.worker}. Change them in Settings.`;
+  },
+  level: (m) => {
+    state.mic = m.mic; state.out = m.out;
+    const now = performance.now();
+    if (m.mic > 0.015) state.lastHeard = now;
+    if (m.out > 0.01) state.lastPlayed = now;
+  },
+  heard: (m) => heard(m.text),
+  ignored: () => ignored(),
+  said: (m) => said(m.text),
+  turn: () => { state.reply = null; },
+  task: (m) => startTask(m.text),
+  step: (m) => step(m.text),
+  narrate: (m) => narrate(m.text),
+  task_end: (m) => endTask(m.status, m.text),
+  activity: (m) => activity(m.text),
+  failed: (m) => {
+    // Provider errors can run long; the first sentence or so is the useful part.
+    const text = m.text.length > 160 ? `${m.text.slice(0, 157)}…` : m.text;
+    state.error = /[.!?…]$/.test(text) ? text : `${text}.`;
+    state.activity = null;
+    if (state.task?.status === "running") endTask("failed", "");
+  },
+  settings: (m) => {
+    if (state.micOn !== m.mic) peek(m.mic ? "Listening" : "Paused: not listening", "agent", 2500);
+    state.voice = m.voice; state.micOn = m.mic;
+    $("voice").setAttribute("aria-checked", String(m.voice));
+    $("mic").setAttribute("aria-checked", String(m.mic));
+  },
+  hover: (m) => {
+    clearTimeout(handlers.leaving);
+    if (m.on) { state.hovered = true; return; }
+    handlers.leaving = setTimeout(() => { state.hovered = false; render(); }, CLOSE_AFTER);
+  },
+  // Settings opened: the open notch floats above every window and would sit
+  // over its title bar. Focus stays where it went, so nothing is released.
+  collapse: () => {
+    state.pinned = false;
+    state.hovered = false;
+    if (document.activeElement === input) input.blur();
+  },
+  // Control-Space: open with the cursor in the request field, or put it away.
+  summon: () => {
+    if (mode() === "open" && state.pinned) return collapse();
+    state.pinned = true;
+    render();
+    setTimeout(() => input.focus(), 60);
+  },
+};
+
+function render() {
+  const t = title(), h = hint();
+  if ($("title").textContent !== t) $("title").textContent = t;
+  if ($("hint").textContent !== h) $("hint").textContent = h;
+  const tn = tone();
+  for (const name of ["sky", "canopy", "dim", "idle"]) island.classList.toggle(`tone-${name}`, name === tn);
+  island.classList.toggle("mic-off", !state.micOn);
+  renderPeek();
+  layout();
+}
+
+window.parachute = {
+  receive(message) {
+    handlers[message.t]?.(message);
+    if (message.t !== "level") render();
+  },
+};
+
+// ---- Controls --------------------------------------------------------------
+
+const input = $("request");
+
+function collapse() {
+  state.pinned = false;
+  state.hovered = false;
+  if (document.activeElement === input) input.blur();
+  render();
+  post({ t: "release" });
+}
+
+island.addEventListener("click", (e) => {
+  if (mode() !== "open") { state.pinned = true; render(); e.stopPropagation(); }
+});
+$("close").addEventListener("click", (e) => { e.stopPropagation(); collapse(); });
+$("more").addEventListener("click", (e) => {
+  e.stopPropagation();
+  state.pinned = true;
+  const r = e.currentTarget.getBoundingClientRect();
+  post({ t: "menu", x: r.left, y: r.bottom + 6 });
+});
+input.addEventListener("input", () => { $("send").disabled = !input.value.trim(); });
+input.addEventListener("focus", () => { state.pinned = true; render(); });
+input.addEventListener("keydown", (e) => { if (e.key === "Escape") collapse(); });
+$("compose").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const text = input.value.trim();
+  if (!text) return;
+  post({ t: "submit", text });
+  input.value = "";
+  $("send").disabled = true;
+  input.blur();
+  post({ t: "release" });
+});
+for (const id of ["mic", "voice"]) {
+  $(id).addEventListener("click", () => {
+    const on = $(id).getAttribute("aria-checked") !== "true";
+    $(id).setAttribute("aria-checked", String(on));
+    post({ t: id, on });
+    if (document.activeElement !== input) post({ t: "release" });
+  });
+}
+$("stop").addEventListener("click", () => { post({ t: "stop" }); post({ t: "release" }); });
+$("models").addEventListener("click", () => { collapse(); post({ t: "settings", section: "models" }); });
+
+// ---- Motion ----------------------------------------------------------------
+
+const bars = [...$("meter").children];
+const SHAPE = [0.55, 1, 0.8, 0.45];
+// At rest the bars keep a little of their shape: four equal dots read as a
+// "more" button.
+const REST = 0.4;
+let level = 0;
+
+function target() {
+  const working = state.task?.status === "running";
+  let e = { connecting: 0.25, listening: 0.55, hearing: 0.8, thinking: 0.85, speaking: 0.8 }[state.phase] ?? 0.55;
+  if (working) e = Math.max(e, 0.85);
+  if (!state.micOn && !working) e = 0.35;
+  e += Math.min(1.2, state.mic * 9) + Math.min(1.2, state.out * 7);
+  let t = 0.5;
+  if (state.phase === "thinking") t = 0.65;
+  if (working) t = 0.85;
+  if (speaking()) t = 1;
+  if (talking() || state.phase === "hearing") t = 0;
+  return [e, t, working];
+}
+
+function frame(now) {
+  const raw = Math.min(1, Math.max(state.micOn ? state.mic * 14 : 0, state.out * 10));
+  level += (raw - level) * (raw > level ? 0.5 : 0.12);
+  const idle = state.phase === "thinking" ? 0.35 + 0.25 * Math.sin(now / 160) : 0;
+  bars.forEach((bar, i) => {
+    const wobble = 0.75 + 0.25 * Math.sin(now / 90 + i * 1.7);
+    bar.style.height = `${3 + 13 * Math.max(REST * SHAPE[i], level * SHAPE[i] * wobble, idle * SHAPE[(i + 2) % 4])}px`;
+  });
+  const t = tone();
+  if (!island.classList.contains(`tone-${t}`)) render();
+  if (state.activity || state.task?.status === "running" || state.peek) renderPeek();
+  if (state.peek && now > state.peek.until) { state.peek = null; render(); }
+}
+
+const redraw = thermal($("plume"), { x: 0.5, target, onFrame: frame });
+if (reducedMotion || !redraw) setInterval(() => { redraw?.(); frame(performance.now()); }, 250);
+render();
+post({ t: "ready" });
+</script>
+</body>
+</html>
