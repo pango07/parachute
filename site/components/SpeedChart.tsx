@@ -10,7 +10,7 @@ const MAX = 2;
 export function SpeedChart() {
   return (
     <figure className="figure">
-      <div className="chart" role="table" aria-label="Seconds per step, before and after">
+      <div className="chart-table" role="table" aria-label="Seconds per step, before and after">
         {ROWS.map((row) => (
           <div className="chart-group" role="rowgroup" key={row.label}>
             <p className="chart-label" role="rowheader">{row.label}</p>
