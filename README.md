@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/banner.png" alt="Parachute: your Mac, at the speed of your voice" width="100%">
+  <img src="docs/images/banner.png" alt="Parachute: near-real-time computer use, by voice" width="100%">
 </p>
 
 <h3 align="center">An open-source alternative to OpenAI’s Skydive, written in Rust.</h3>

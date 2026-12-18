@@ -75,7 +75,7 @@ export default function Home() {
         <div className="title-block" id="top">
           <p className="byline"><time dateTime="2026-12-18">{PUBLISHED}</time></p>
           <h1>Meet Parachute</h1>
-          <p className="subhead">Your Mac, at the speed of your voice.</p>
+          <p className="subhead">Near-real-time computer use, by voice.</p>
         </div>
 
         <FeatureTour />
