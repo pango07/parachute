@@ -96,6 +96,8 @@ type Stream = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStre
 struct Socket {
     stream: Stream,
     opened: Instant,
+    /// The response this connection keeps in memory, which only it can continue from.
+    holds: Option<String>,
 }
 
 /// What the worker sees first: the controls, where the user is looking and
@@ -117,6 +119,9 @@ struct Running {
 #[derive(Default)]
 struct Thread {
     previous: Option<String>,
+    /// Everything sent and received so far, so a new connection, which
+    /// knows nothing of `previous`, can be given the conversation in full.
+    items: Vec<Value>,
     /// Answers owed to `previous`'s calls, sent with the next request and
     /// replaced only once a new response exists. A call whose answer never
     /// came (the task was replaced) is answered as stopped, or the API
@@ -169,6 +174,9 @@ struct Turn {
     calls: Vec<Call>,
     text: String,
     context_tokens: u64,
+    /// What was sent and what came back, for `Thread::items`.
+    sent: Vec<Value>,
+    output: Vec<Value>,
 }
 
 impl Worker {
@@ -206,9 +214,11 @@ impl Worker {
         });
     }
 
+    /// A connection that holds the conversation replaces one opened ahead;
+    /// one opened ahead only fills an empty slot.
     fn put_back(&self, socket: Socket) {
         let mut slot = self.socket.lock().unwrap();
-        if slot.as_ref().is_none_or(|s| s.opened < socket.opened) {
+        if socket.holds.is_some() || slot.is_none() {
             *slot = Some(socket);
         }
     }
@@ -217,10 +227,10 @@ impl Worker {
     /// with it ready. Only when idle: a task in progress has its own view of
     /// what the screen holds.
     pub fn prefetch(self: &Arc<Self>) {
-        self.connect_ahead();
         if self.is_running() {
             return;
         }
+        self.connect_ahead();
         let toolbox = self.toolbox.clone();
         let look = tokio::task::spawn_blocking(move || look(&toolbox));
         if let Some(old) = self.prefetched.lock().unwrap().replace(look) {
@@ -303,6 +313,8 @@ impl Worker {
             tracing::info!(step, think_ms = think.elapsed().as_millis() as u64, calls = turn.calls.len(), "worker step");
             thread.previous = Some(turn.id);
             thread.context_tokens = turn.context_tokens;
+            thread.items.extend(turn.sent);
+            thread.items.extend(turn.output);
             thread.pending = turn.calls.iter().map(|c| output(&c.call_id, "Stopped: the user gave a new instruction.")).collect();
 
             if turn.calls.is_empty() {
@@ -423,8 +435,8 @@ impl Worker {
         let mut attempt = 1;
         loop {
             let mut calls = Vec::new();
-            let failure = match self.attempt(thread.previous.as_deref(), &input, &mut calls, stop).await {
-                Ok(turn) => return Ok(Turn { calls, ..turn }),
+            let failure = match self.attempt(thread, &input, &mut calls, stop).await {
+                Ok(turn) => return Ok(Turn { calls, sent: input, ..turn }),
                 Err(failure) => failure,
             };
             let ran = abandon(calls).await;
@@ -445,13 +457,29 @@ impl Worker {
 
     /// One request on the connection. `act` calls start executing as their
     /// commands arrive, and are left in `calls` whether or not it completes.
+    /// The connection that holds `thread.previous` is sent only what is new;
+    /// any other is sent the whole conversation.
     async fn attempt(
         &self,
-        previous: Option<&str>,
+        thread: &Thread,
         input: &[Value],
         calls: &mut Vec<Call>,
         stop: &Arc<AtomicBool>,
     ) -> Result<Turn, Failure> {
+        let waiting = self.socket.lock().unwrap().take().filter(|s| s.opened.elapsed() < SOCKET_AGE);
+        let mut socket = match waiting {
+            Some(socket) => socket,
+            None => connect(&self.setup.key).await.map_err(Failure::Transient)?,
+        };
+        let continues = thread.previous.is_some() && socket.holds == thread.previous;
+        let input: Vec<Value> = if continues {
+            input.to_vec()
+        } else {
+            if !thread.items.is_empty() {
+                tracing::info!(items = thread.items.len(), "worker conversation resent on a new connection");
+            }
+            thread.items.iter().chain(input).cloned().collect()
+        };
         let mut body = json!({
             "type": "response.create",
             "model": self.setup.model,
@@ -466,14 +494,9 @@ impl Worker {
             // The connection holds the conversation; nothing is kept on OpenAI's side.
             "store": false,
         });
-        if let Some(previous) = previous {
-            body["previous_response_id"] = json!(previous);
+        if continues {
+            body["previous_response_id"] = json!(thread.previous);
         }
-        let waiting = self.socket.lock().unwrap().take().filter(|s| s.opened.elapsed() < SOCKET_AGE);
-        let mut socket = match waiting {
-            Some(socket) => socket,
-            None => connect(&self.setup.key).await.map_err(Failure::Transient)?,
-        };
         socket
             .stream
             .send(Message::text(body.to_string()))
@@ -491,6 +514,7 @@ impl Worker {
             };
             let Some(event) = event else { continue };
             if let Some(turn) = self.on_event(&event, calls, stop)? {
+                socket.holds = Some(turn.id.clone());
                 self.put_back(socket);
                 return Ok(turn);
             }
@@ -546,7 +570,15 @@ impl Worker {
                     output = usage["output_tokens"].as_u64(),
                     "worker usage"
                 );
-                return Ok(Some(Turn { id: s("/response/id"), calls: Vec::new(), text, context_tokens }));
+                let output = r["output"].as_array().into_iter().flatten().filter_map(replayable).collect();
+                return Ok(Some(Turn {
+                    id: s("/response/id"),
+                    calls: Vec::new(),
+                    text,
+                    context_tokens,
+                    sent: Vec::new(),
+                    output,
+                }));
             }
             "response.failed" => {
                 let error = &v["response"]["error"];
@@ -569,7 +601,7 @@ async fn connect(key: &str) -> anyhow::Result<Socket> {
     let mut request = SOCKET_URL.into_client_request()?;
     request.headers_mut().insert("Authorization", format!("Bearer {key}").parse()?);
     let (stream, _) = tokio_tungstenite::connect_async(request).await.context("connect to OpenAI")?;
-    Ok(Socket { stream, opened: Instant::now() })
+    Ok(Socket { stream, opened: Instant::now(), holds: None })
 }
 
 fn look(toolbox: &Toolbox) -> Look {
@@ -678,6 +710,26 @@ fn floor_char(text: &str, mut at: usize) -> usize {
     at
 }
 
+/// An output item as it can be sent back in a later request's input. With
+/// nothing stored on OpenAI's side, ids refer to nothing, and reasoning
+/// cannot be replayed without its encrypted content.
+fn replayable(item: &Value) -> Option<Value> {
+    match item["type"].as_str()? {
+        "function_call" => Some(json!({"type": "function_call", "call_id": item["call_id"], "name": item["name"], "arguments": item["arguments"]})),
+        "message" => {
+            let content: Vec<Value> = item["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c["text"].as_str())
+                .map(|text| json!({"type": "output_text", "text": text}))
+                .collect();
+            Some(json!({"type": "message", "role": "assistant", "content": content}))
+        }
+        _ => None,
+    }
+}
+
 fn output(call_id: &str, text: &str) -> Value {
     json!({"type": "function_call_output", "call_id": call_id, "output": text})
 }
@@ -720,6 +772,15 @@ mod tests {
         assert!(found[0].len() < 700);
         assert_eq!(snippets(&text, "how many steps").len(), 1);
         assert!(snippets(&text, "elevator").is_empty());
+    }
+
+    #[test]
+    fn replays_calls_and_messages_without_ids() {
+        let call = json!({"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "act", "arguments": "{}", "status": "completed"});
+        assert_eq!(replayable(&call), Some(json!({"type": "function_call", "call_id": "call_1", "name": "act", "arguments": "{}"})));
+        let said = json!({"type": "message", "id": "msg_1", "role": "assistant", "content": [{"type": "output_text", "text": "Done.", "annotations": []}]});
+        assert_eq!(replayable(&said), Some(json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done."}]})));
+        assert_eq!(replayable(&json!({"type": "reasoning", "id": "rs_1", "summary": []})), None);
     }
 
     #[test]
