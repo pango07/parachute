@@ -3,14 +3,14 @@
 
 const ROWS = [
   { label: "First action back", before: 1.32, after: 0.8 },
-  { label: "Whole step", before: 1.82, after: 0.88 },
+  { label: "The model’s whole reply", before: 1.82, after: 0.88 },
 ];
 const MAX = 2;
 
 export function SpeedChart() {
   return (
     <figure className="figure">
-      <div className="chart-table" role="table" aria-label="Seconds per step, before and after">
+      <div className="chart-table" role="table" aria-label="Seconds for the model to reply to a step, before and after">
         {ROWS.map((row) => (
           <div className="chart-group" role="rowgroup" key={row.label}>
             <p className="chart-label" role="rowheader">{row.label}</p>

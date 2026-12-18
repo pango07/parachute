@@ -10,6 +10,7 @@ const SECTIONS = [
   ["speed", "A new pace for computer use"],
   ["built", "How we built it"],
   ["skydive", "Parachute and Skydive"],
+  ["api", "What the API decides"],
   ["safety", "Safety at the speed of speech"],
   ["limitations", "Limitations"],
   ["availability", "Availability"],
@@ -21,6 +22,21 @@ const COSTS = [
   ["Quiet for 30 seconds", "with screen video on, the call drops to standby, billed at a lower rate until someone speaks"],
   ["Listening paused", "nothing from the microphone is sent, and with screen video on Parachute hangs up"],
   ["The assistant’s work", "per token; priority processing answers faster and costs more"],
+];
+
+const STEP = [
+  ["Waiting for the model", "about 1.9 seconds: the screenshot and what changed go up, and the next actions come back"],
+  ["Acting", "the clicks and keystrokes themselves, which start while the model is still writing"],
+  ["Letting the screen settle", "up to 0.8 seconds, so the next screenshot doesn’t catch a page half drawn"],
+  ["Looking again", "reading the controls and taking the next screenshot; with acting and settling, about 1.2 seconds"],
+];
+
+const API_LIMITS = [
+  ["The voice can’t act", "GPT-Live, the model that hears you and watches the video, has no tools. All it can do is hand a task on."],
+  ["The hand-off carries words", "What the assistant receives is the task in words and the last few lines of the conversation, never your voice or the video. Parachute waits up to 0.6 seconds for the transcript to catch up before handing the task on."],
+  ["The assistant sees snapshots", "The model that acts takes images, not video, so it sees the screen only when it is sent a screenshot, once a step."],
+  ["Nothing stored means one memory", "With storage off, only the open connection remembers the task. If it drops, Parachute sends the whole task again, and that step is slower."],
+  ["Rate limits", "Every screenshot counts against your key’s tokens-per-minute limit. A long task can reach it; Parachute retries, and if the limit holds the task stops."],
 ];
 
 const DIFFERENCES = [
@@ -82,8 +98,8 @@ export default function Home() {
 
             <p>
               Parachute is a voice for your Mac. Say what you want done, or type it, and watch it happen on your screen:
-              it clicks, types, scrolls and switches apps for you, and a step usually comes back in{" "}
-              <a href="#speed"><strong>under a second</strong></a>.
+              it clicks, types, scrolls and switches apps for you, starting each action while the model is still
+              deciding the next. How fast that is, and <a href="#api">what limits it</a>, is below.
             </p>
             <p>
               It hears you while it talks and, with screen video on, watches your screen as live video, so you can
@@ -152,10 +168,15 @@ export default function Home() {
                 Parachute’s assistant keeps one WebSocket to OpenAI’s Responses API open, with storage turned off. The
                 open connection holds the context, so each step sends only what is new: a fresh screenshot and the
                 results of the last actions. Each action runs as soon as it is written, while the model is still writing
-                the next, and the controls on screen are gathered while you are still talking. Measured on one Mac, a
-                step comes back in <strong>0.88 seconds instead of 1.82</strong>.
+                the next, and the controls on screen are gathered while you are still talking. Measured on one Mac, the
+                model’s reply to a step comes back in <strong>0.88 seconds instead of 1.82</strong>.
               </p>
               <SpeedChart />
+              <p>
+                That is the model’s part of a step on a quiet test. In everyday use, a whole step, from the screenshot
+                going up to the screen being ready for the next, takes about three seconds, and a typical task takes
+                three steps. <a href="#api">What the API decides</a> explains where the time goes.
+              </p>
               <p>
                 Starting is quick too. The call to GPT-Live uses WebRTC’s WARP handshake, which folds setting up
                 encryption into connecting. With screen video on, pausing listening hangs up the call and reserves the next one with
@@ -203,6 +224,33 @@ export default function Home() {
               </ul>
             </section>
 
+            <section id="api" aria-labelledby="api-title">
+              <h2 id="api-title">What the API decides</h2>
+              <p>
+                Parachute runs entirely on your Mac and talks only to OpenAI’s public APIs. Two models share the work
+                because no public model does both jobs: GPT-Live hears you and watches your screen as video, but can’t
+                act; the assistant on the Responses API can act, but only sees screenshots. OpenAI’s Realtime API
+                models fall in between, with tools and still images but no video.
+              </p>
+              <p>
+                So each step is a round trip: a screenshot goes up, actions come back, Parachute carries them out and
+                looks again. From Parachute’s own logs on one Mac, a step in everyday use breaks down like this:
+              </p>
+              <ul className="costs">
+                {STEP.map(([what, how]) => <li key={what}><strong>{what}:</strong> {how}</li>)}
+              </ul>
+              <p>The rest of the limits come from the API too:</p>
+              <ul className="costs">
+                {API_LIMITS.map(([what, how]) => <li key={what}><strong>{what}:</strong> {how}</li>)}
+              </ul>
+              <p>
+                Skydive doesn’t pay for these round trips the same way. As far as the ChatGPT app shows, its model takes
+                in the screen as it changes and sends actions back as a stream, on OpenAI’s own servers. No public API
+                offers that. If OpenAI releases a model that watches video and acts, or lets GPT-Live hand the assistant
+                the video along with the task, Parachute can drop the hand-off and most of the round trip.
+              </p>
+            </section>
+
             <section id="safety" aria-labelledby="safety-title">
               <h2 id="safety-title">Safety at the speed of speech</h2>
               <p>
@@ -237,7 +285,8 @@ export default function Home() {
                 the screen, and misses more often. Its safety is rules and a countdown, with no second model reviewing
                 what it does. Saying “stop listening” pauses it only with the Realtime API voice; with GPT-Live, use
                 Control-Shift-Space. Pressing Esc to stop needs Input Monitoring. How fast it goes depends on your network
-                and on OpenAI’s load.
+                and on OpenAI’s load; <a href="#api">What the API decides</a> covers the limits that come from OpenAI’s
+                side.
               </p>
             </section>
 
