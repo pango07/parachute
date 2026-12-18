@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { Mark, Pointer } from "./Mark";
 import { type P, ease, lerp, span, useTimeline, words } from "./motion";
+import { THERMAL, createThermal } from "./thermal";
 
 /* You ask where something is. Parachute answers from the notch, and its cursor
    circles the button and writes “here” beside it; then you click. */
@@ -24,6 +25,8 @@ export function DrawingDemo() {
     const strokes = q<SVGGElement>(".strokes");
     const agent = q<SVGGElement>(".cursor.agent");
     const user = q<SVGGElement>(".cursor.user");
+    const thermal = createThermal(q<HTMLCanvasElement>(".thermal"));
+    if (thermal) el.classList.add("has-gl");
 
     const stroke = (name: string) => {
       const path = q<SVGPathElement>(`[data-stroke="${name}"]`);
@@ -58,10 +61,13 @@ export function DrawingDemo() {
         if (line && line !== shownLine) { peekText.textContent = line; shownLine = line; }
 
         const talking = userTalking || agentTalking;
+        let level = 0;
         meterBars.forEach((bar, i) => {
           const wave = talking ? Math.abs(Math.sin(now * 0.011 + i * 1.7) * Math.sin(now * 0.0047 + i * 0.9)) : 0;
           bar.style.setProperty("--h", `${(3 + wave * 11).toFixed(1)}px`);
+          level += wave / meterBars.length;
         });
+        thermal?.frame(now, userTalking ? THERMAL.hearing(level) : agentTalking ? THERMAL.speaking(level) : agentWorking ? THERMAL.working() : THERMAL.listening());
 
         circle.show(ease(span(t, 4.3, 5.5)));
         word.show(span(t, 5.9, 7.7));
@@ -95,6 +101,7 @@ export function DrawingDemo() {
         agent.style.opacity = "";
         user.style.opacity = "";
         ["6px", "11px", "8px", "13px", "5px"].forEach((h, i) => meterBars[i].style.setProperty("--h", h));
+        thermal?.still(THERMAL.speaking(0.3));
       },
     };
   }, LOOP, paused);
@@ -102,6 +109,8 @@ export function DrawingDemo() {
   return (
     <figure className="figure demo" ref={root}>
       <div className="screen">
+        <canvas className="thermal" aria-hidden="true" />
+        <div className="thermal-still" aria-hidden="true" />
         <div className="menubar" aria-hidden="true">
           <span className="menubar-app"><Mark className="menubar-mark" /> Parachute</span>
           <div className="island" data-mode="peek" data-who="parachute">

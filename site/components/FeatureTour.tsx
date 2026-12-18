@@ -1,9 +1,10 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState } from "react";
-import { Mark, Pointer } from "./Mark";
+import { Pointer } from "./Mark";
 import { ShareButton } from "./ShareButton";
 import { type P, ease, lerp, span, useTimeline, words } from "./motion";
+import { THERMAL, createThermal } from "./thermal";
 
 /* The hero: apps float around Parachute's mark, and one at a time it is asked
    to do something in each, comes forward, and Parachute's cursor does it.
@@ -184,6 +185,8 @@ export function FeatureTour() {
     const feature = $(el, "[data-t=feature]");
     const orb = $(el, ".orb");
     const bars = [...el.querySelectorAll<HTMLElement>(".say .meter i")];
+    const thermal = createThermal(el.querySelector<HTMLCanvasElement>(".thermal")!);
+    if (thermal) el.classList.add("has-gl");
 
     const toStage = (p: P): P => {
       const r = stage.getBoundingClientRect();
@@ -225,11 +228,14 @@ export function FeatureTour() {
         say.dataset.who = lt < 3.3 ? "you" : "parachute";
         sayText.textContent = lt < 3.3 ? `“${words(s.say, span(lt, 0.1, 1.1))}”` : words(s.reply, span(lt, 3.3, 4.0));
         const talking = userTalking || agentTalking;
+        let level = 0;
         bars.forEach((bar, i) => {
           const wave = talking ? Math.abs(Math.sin(now * 0.011 + i * 1.7) * Math.sin(now * 0.0047 + i * 0.9)) : 0;
           bar.style.height = `${(3 + wave * 11).toFixed(1)}px`;
+          level += wave / bars.length;
         });
         orb.style.setProperty("--glow", (talking ? 0.9 : 0.45 + 0.1 * Math.sin(now / 600)).toFixed(3));
+        thermal?.frame(now, userTalking ? THERMAL.hearing(level) : agentTalking ? THERMAL.speaking(level) : lt < 3.3 ? THERMAL.working() : THERMAL.listening());
 
         let at = KEYS.length - 1;
         while (at >= 0 && KEYS[at].t > t) at--;
@@ -257,6 +263,7 @@ export function FeatureTour() {
         const p = toStage(center($(wins[0], "[data-t=total]")));
         cursor.style.transform = `translate(${p.x}px, ${p.y}px)`;
         ripple.style.opacity = "0";
+        thermal?.still(THERMAL.speaking(0.3));
       },
     };
   }, LOOP, paused);
@@ -264,8 +271,10 @@ export function FeatureTour() {
   return (
     <section className="tour" ref={root} aria-label="What Parachute does">
       <div className="tour-frame" ref={frame}>
+        <canvas className="thermal" aria-hidden="true" />
+        <div className="thermal-still" aria-hidden="true" />
         <div className="stage" aria-hidden="true">
-          <div className="orb"><div className="orb-glow" /><Mark className="orb-mark" /></div>
+          <div className="orb"><div className="orb-glow" /><img className="orb-icon" src="/icon-512.png" alt="" /></div>
 
           <Win app="sheets" title="Q3 budget">
             <div className="sheet">

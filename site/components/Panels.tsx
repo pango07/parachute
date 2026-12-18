@@ -116,7 +116,7 @@ export function BuiltDiagram() {
       </div>
       <div className="diagram-card">
         <p className="diagram-title">Parachute</p>
-        <p className="diagram-sub">Your screen and voice stream the whole time, and the assistant acts as it goes</p>
+        <p className="diagram-sub">The voice hears you, and with video sees your screen, the whole time. The assistant looks again at each step and acts as it goes.</p>
         <div className="lanes">
           <span className="lane-name">Screen video</span>
           <span className="lane frames">{Array.from({ length: 12 }, (_, i) => <i key={i} />)}</span>

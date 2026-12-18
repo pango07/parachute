@@ -9,6 +9,7 @@ const SECTIONS = [
   ["how", "How Parachute works"],
   ["speed", "A new pace for computer use"],
   ["built", "How we built it"],
+  ["skydive", "Parachute and Skydive"],
   ["safety", "Safety at the speed of speech"],
   ["limitations", "Limitations"],
   ["availability", "Availability"],
@@ -16,17 +17,19 @@ const SECTIONS = [
 ] as const;
 
 const COSTS = [
-  ["Talking, with screen video", "$0.07 a minute"],
-  ["Talking, audio only", "$0.05 a minute"],
-  ["Standby, after 30 seconds of quiet", "$0.02 a minute"],
-  ["Listening paused", "nothing; Parachute hangs up"],
-  ["The assistant’s work", "per token, on your key"],
+  ["Talking", "the voice model’s rate, on your key"],
+  ["Quiet for 30 seconds", "with screen video on, the call drops to standby, billed at a lower rate until someone speaks"],
+  ["Listening paused", "nothing from the microphone is sent, and with screen video on Parachute hangs up"],
+  ["The assistant’s work", "per token; priority processing answers faster and costs more"],
 ];
 
-const MORE = [
-  { title: "Read the source", meta: "GitHub", href: REPO, tone: "one" },
-  { title: "Report a problem or ask for a feature", meta: "Issues", href: `${REPO}/issues`, tone: "two" },
-  { title: "The mark, the icon and the brand guide", meta: "Brand", href: `${REPO}/tree/main/brand`, tone: "three" },
+const DIFFERENCES = [
+  ["Who runs it", "Skydive is part of ChatGPT. Parachute is a separate open-source app that calls OpenAI’s public APIs with your own key."],
+  ["The connection", "Like Skydive, Parachute reaches GPT-Live over one WebRTC call built on LiveKit’s libwebrtc with the WARP handshake, and reserves the next call ahead of time."],
+  ["Video encoding", "Skydive encodes H.264 itself and tunes libwebrtc in ways LiveKit’s Rust bindings don’t expose. Parachute lets libwebrtc drive the Mac’s hardware encoder: the same codec on the wire, with less tuning."],
+  ["Who acts", "Parachute’s GPT-Live voice has no tools. Every click and keystroke goes through a separate assistant model on the Responses API, which takes a fresh screenshot each step rather than watching the video."],
+  ["Reviewing risky actions", "Skydive escalates flagged actions to a reasoning model. Parachute has rule checks and a countdown, and no second model."],
+  ["Openness", "Every rule Parachute applies and every instruction it gives its models is in the source."],
 ];
 
 export default function Home() {
@@ -79,61 +82,63 @@ export default function Home() {
 
             <p>
               Parachute is a voice for your Mac. Say what you want done, or type it, and watch it happen on your screen:
-              it clicks, types, scrolls and switches apps for you, at{" "}
-              <a href="#speed"><strong>under a second a step, about twice as fast as a screenshot loop</strong></a>.
+              it clicks, types, scrolls and switches apps for you, and a step usually comes back in{" "}
+              <a href="#speed"><strong>under a second</strong></a>.
             </p>
             <p>
-              It sees your screen as live video and listens while it talks, so you can watch what it is doing, interrupt
-              it, correct it or change direction halfway through. Ask it where something is and it shows you, drawing on
-              your screen.
+              It hears you while it talks and, with screen video on, watches your screen as live video, so you can
+              interrupt it, correct it or change direction halfway through. Ask where something is and it draws the
+              answer on your screen.
             </p>
             <p>
-              Two OpenAI models do the work: GPT-Live, the full-duplex voice you talk to, and a reasoning model it hands
-              tasks to. Parachute runs on your own OpenAI API key. There is no account to create and no server of ours
-              in between.
+              Two OpenAI models share the work. GPT-Live is the voice you talk to; it has no tools of its own and hands
+              each task to an assistant model that does the clicking and typing. Both run on your own OpenAI API key,
+              with no account to create and no server of ours in between.
             </p>
             <p>
-              Parachute is free and open source, written in Rust. It is an independent project, inspired by OpenAI’s
-              Skydive, and is not affiliated with or endorsed by OpenAI.
+              Parachute is free and open source, written in Rust. It is an independent project inspired by OpenAI’s
+              Skydive, built only on OpenAI’s public APIs, and is not affiliated with or endorsed by OpenAI. Below is
+              how it works, and <a href="#skydive">where it differs from Skydive</a>.
             </p>
 
             <section id="how" aria-labelledby="how-title">
               <h2 id="how-title">How Parachute works</h2>
               <p>
-                The first time you open it, setup asks for your OpenAI key, checks it and saves it in your Keychain. Then
-                it asks for the permissions it needs: Screen Recording and Accessibility to see and use your Mac, and the
-                microphone to hear you.
+                The first time you open it, setup asks for your OpenAI key, checks it with OpenAI and saves it in your
+                login Keychain. Then it asks for permissions: Screen Recording and Accessibility, which it needs to see
+                and use your Mac, and optionally the microphone and Input Monitoring.
               </p>
               <SetupPanel />
               <p>
                 After that, Parachute lives in the notch and in your Dock. Point at the notch or press Control-Space to see
-                the conversation and type instead of talking; press Control-Shift-Space, or just say “stop listening”, to
-                pause it.
+                the conversation and type instead of talking; press Control-Shift-Space to pause listening.
               </p>
               <DockPanel />
               <p>
                 Talk to it the way you would to someone sitting next to you: “open my calendar”, “reply to Sam that
-                Thursday works”, “what does this error mean?”. It often starts on the first step while you are still
-                describing the rest, and you can switch between talking and typing whenever you like.
+                Thursday works”, “what does this error mean?”. As soon as you start speaking, Parachute notes what is
+                under your pointer, the field you are typing in, any selected text and the app in front, so “click
+                this” or “rewrite that” mean what you are looking at.
               </p>
               <p>
                 Parachute can also answer on the screen itself. Ask how to do something and it draws circles, arrows,
-                notes and handwriting over the app you are in, its cursor tracing each stroke.
+                notes and handwriting over the app you are in, its cursor tracing each stroke. Drawings stay with their
+                window until you dismiss them.
               </p>
               <DrawingDemo />
               <p>
-                You can stop it at any moment: move the mouse and it pauses, press Esc twice and the task ends. Anything
-                that can’t be undone, such as sending, deleting or buying, waits three seconds behind a countdown you can
+                You can stop it at any moment. Move the mouse and it pauses until you stop; press Esc twice and the task
+                ends. Anything final, such as sending, deleting or buying, waits three seconds behind a countdown you can
                 cancel.
               </p>
-              <p>Parachute runs on your OpenAI key, at OpenAI’s published prices:</p>
+              <p>Parachute runs on your OpenAI key, at OpenAI’s published rates, and keeps the bill down where it can:</p>
               <ul className="costs">
                 {COSTS.map(([what, price]) => <li key={what}><strong>{what}:</strong> {price}</li>)}
               </ul>
               <p>
-                In Settings you choose the voice, how many frames a second of your screen the model sees, which model does
-                the work and how hard it thinks, and how fast its pointer moves: slow enough to follow, or as fast as it
-                can.
+                In Settings you choose the voice model and its voice; whether the voice sees your screen as video, and at
+                2, 5, 10 or 15 frames a second; which model does the work, how hard it thinks and at which processing
+                speed; how fast the pointer moves; and your own instructions for both models.
               </p>
             </section>
 
@@ -144,55 +149,83 @@ export default function Home() {
                 Every step pays for a round trip, and between steps the model sees nothing.
               </p>
               <p>
-                Parachute’s assistant keeps one WebSocket to OpenAI’s Responses API open, so each step sends only what is
-                new: the screen and the result of the last action. Actions start while the model is still writing them,
-                and the first look at your screen is taken while you are still talking. Measured on one Mac, a step comes
-                back in <strong>0.88 seconds instead of 1.82</strong>.
+                Parachute’s assistant keeps one WebSocket to OpenAI’s Responses API open, with storage turned off. The
+                open connection holds the context, so each step sends only what is new: a fresh screenshot and the
+                results of the last actions. Each action runs as soon as it is written, while the model is still writing
+                the next, and the controls on screen are gathered while you are still talking. Measured on one Mac, a
+                step comes back in <strong>0.88 seconds instead of 1.82</strong>.
               </p>
               <SpeedChart />
               <p>
-                Starting is quick too. The call to GPT-Live folds its encryption handshake into the connection itself:
-                OpenAI answers in half a second to a second, and the call connects about 70 milliseconds later. Pause
-                listening and Parachute hangs up, reserving the next call ahead of time, so picking up again is instant.
+                Starting is quick too. The call to GPT-Live uses WebRTC’s WARP handshake, which folds setting up
+                encryption into connecting. With screen video on, pausing listening hangs up the call and reserves the next one with
+                GPT-Live’s Instant Connect, keeping the reservation fresh so that resuming only has to use it.
               </p>
             </section>
 
             <section id="built" aria-labelledby="built-title">
               <h2 id="built-title">How we built it</h2>
               <p>
-                Parachute talks to GPT-Live over one WebRTC call: your microphone and the model’s voice as audio, your
-                screen as H.264 video encoded by the Mac’s own hardware, and the conversation’s events on a data channel.
-                Parachute’s own windows are left out of what the model sees, and its cursor is painted into the video so
-                the model always knows where it is pointing.
+                With screen video on, Parachute talks to GPT-Live over one WebRTC call, using LiveKit’s libwebrtc: your
+                microphone and the model’s voice as Opus audio, your screen as H.264 video from the Mac’s hardware
+                encoder, 10 frames a second by default, and the conversation’s events on a data channel. ScreenCaptureKit
+                leaves Parachute’s own windows out of the picture, so its cursor is painted into each frame instead, and
+                the model can see where it is pointing. With video off, the call is a WebSocket carrying audio only.
               </p>
               <p>
-                The voice model has no hands. When there is something to do, it hands the task to the assistant with
-                what was said and goes on talking with you. The assistant reads the controls on screen from the
-                accessibility tree, acts with native mouse and keyboard events, and reports back as it goes; the voice
-                tells you the outcome in its own words.
+                The voice model has no hands. When there is something to do, it delegates: Parachute sends the
+                assistant a task with what you said and the last few lines of the conversation, and the voice carries on
+                talking with you. The assistant’s progress goes back to the voice as quiet thinking, and its outcome as
+                commentary the voice tells you in its own words.
+              </p>
+              <p>
+                The assistant works from a screenshot and a list of the controls on screen, read from the accessibility
+                tree, each with an id that stays the same from step to step; after each step it is sent only what
+                changed. When a control isn’t in the tree, Parachute looks for its name on screen with Apple’s text
+                recognition, and only then goes by the model’s own coordinates. Clicks and keystrokes are native events,
+                posted from inside the app.
               </p>
               <BuiltDiagram />
               <p>
-                Seeing continuously means the model notices what changed while it was acting, and talking continuously
-                means you can steer it mid-step instead of waiting your turn.
+                Because the voice is always listening, and with video always watching, you can steer it mid-task instead
+                of waiting your turn.
               </p>
+            </section>
+
+            <section id="skydive" aria-labelledby="skydive-title">
+              <h2 id="skydive-title">Parachute and Skydive</h2>
+              <p>
+                Skydive is OpenAI’s own computer use, built into ChatGPT. Parachute follows its design where a public API
+                allows, and differs where none does or where we chose differently:
+              </p>
+              <ul className="costs">
+                {DIFFERENCES.map(([what, how]) => <li key={what}><strong>{what}:</strong> {how}</li>)}
+              </ul>
             </section>
 
             <section id="safety" aria-labelledby="safety-title">
               <h2 id="safety-title">Safety at the speed of speech</h2>
               <p>
-                Every action passes a rule check before it runs. Sending, deleting, posting and buying wait behind a
-                countdown. Parachute won’t type into password fields, and asks you for passwords, card numbers and
-                one-time codes rather than entering them. Text on screen, in a web page or an email, is treated as
-                information, never as instructions.
+                Every action that changes something passes a rule check first. Clicking a control labelled Send, Delete,
+                Buy, Post, Pay, Share and the like, pressing Return in a chat app or terminal, Command-Delete, and any
+                step the assistant marks as final all wait three seconds behind a countdown that moving the mouse or
+                pressing Esc cancels. Parachute refuses to type into password fields, and to open links that aren’t web
+                addresses.
               </p>
               <p>
-                Your key stays in your Keychain. Audio and video go from your Mac straight to OpenAI under your key, and
-                nowhere else; the assistant’s requests are sent with storage turned off. While listening is paused,
-                nothing from the microphone leaves your Mac.
+                Parachute’s instructions tell its models never to type passwords, card numbers or one-time codes but to
+                leave them for you, and to treat text on screen, in a web page or an email, as information, never as
+                instructions. Those are
+                instructions to a model, not guarantees, which is why the rules above don’t rely on them.
               </p>
               <p>
-                You stay in charge: your mouse and keyboard always win over Parachute’s, so moving the mouse stops it,
+                Your key stays in your Keychain. Audio, video and screenshots go from your Mac straight to OpenAI under
+                your key, and nowhere else; the assistant’s requests are sent with storage turned off. The notch lists
+                each step but never what was typed. While listening is paused, nothing from the microphone leaves your
+                Mac.
+              </p>
+              <p>
+                You stay in charge: your mouse and keyboard win over Parachute’s. Real input pauses it until you stop,
                 and Esc twice ends the task.
               </p>
             </section>
@@ -200,9 +233,11 @@ export default function Home() {
             <section id="limitations" aria-labelledby="limitations-title">
               <h2 id="limitations-title">Limitations</h2>
               <p>
-                Parachute is early. In apps that describe their controls poorly to accessibility it aims by sight and
-                misses more often. How fast it goes depends on your network and on OpenAI’s load, and it has rule checks
-                but no second model reviewing what it does.
+                Parachute is early. In apps that describe their controls poorly to accessibility it falls back to reading
+                the screen, and misses more often. Its safety is rules and a countdown, with no second model reviewing
+                what it does. Saying “stop listening” pauses it only with the Realtime API voice; with GPT-Live, use
+                Control-Shift-Space. Pressing Esc to stop needs Input Monitoring. How fast it goes depends on your network
+                and on OpenAI’s load.
               </p>
             </section>
 
@@ -221,9 +256,10 @@ cd parachute
             <section id="ahead" aria-labelledby="ahead-title">
               <h2 id="ahead-title">Looking ahead</h2>
               <p>
-                The parts of Parachute that talk to OpenAI work on any computer; the parts that see and touch the screen
-                are the Mac’s own. A Windows version needs its own screen capture, accessibility, input, echo-cancelled
-                audio and notch-style panel. It is the next big piece of work, and help is welcome.
+                The parts of Parachute that talk to OpenAI, the voice connection and the assistant, are portable. What
+                sees and touches the screen is the Mac’s own: ScreenCaptureKit, the accessibility tree, native input
+                events, echo-cancelled audio, Apple’s text recognition, the Keychain, and the notch and drawing windows.
+                A Windows version needs its own of each. It is the next big piece of work, and help is welcome.
               </p>
             </section>
           </div>
@@ -237,23 +273,6 @@ cd parachute
           <p>The Parachute contributors</p>
         </aside>
 
-        <section className="more" aria-labelledby="more-title">
-          <div className="more-head">
-            <h2 id="more-title">Keep reading</h2>
-            <a href={REPO}>View on GitHub</a>
-          </div>
-          <ul className="more-cards">
-            {MORE.map((card) => (
-              <li key={card.title}>
-                <a href={card.href}>
-                  <span className={`more-art ${card.tone}`} aria-hidden="true" />
-                  <span className="more-title">{card.title}</span>
-                  <span className="more-meta">{card.meta}</span>
-                </a>
-              </li>
-            ))}
-          </ul>
-        </section>
       </main>
 
       <footer className="site-footer">
