@@ -70,4 +70,64 @@ mod tests {
         assert_eq!(score("Resend", "send"), Some(50));
         assert_eq!(score("Cancel", "send"), None);
     }
+
+    #[test]
+    fn scoring_ignores_case_and_surrounding_space() {
+        assert_eq!(score("  SEND  ", " Send "), Some(100));
+        assert_eq!(score("Save As…", "save as"), Some(85));
+        assert_eq!(score("File > Save As", "SAVE AS"), Some(80));
+    }
+
+    #[test]
+    fn nothing_matches_an_empty_side() {
+        assert_eq!(score("", "send"), None);
+        assert_eq!(score("Send", ""), None);
+        assert_eq!(score("   ", "   "), None);
+    }
+
+    #[test]
+    fn punctuation_bounds_a_whole_word() {
+        assert_eq!(score("(Send)", "send"), Some(80));
+        assert_eq!(score("Send…", "send"), Some(85));
+        assert_eq!(score("re-send", "send"), Some(80));
+        assert_eq!(score("Sendé", "send"), Some(70));
+    }
+
+    #[test]
+    fn short_queries_match_only_as_words_or_prefixes() {
+        assert_eq!(score("Seat", "se"), Some(70));
+        assert_eq!(score("Case", "as"), None);
+        assert_eq!(score("Case", "ase"), Some(50));
+        assert_eq!(score("Go to OK", "ok"), Some(80));
+    }
+
+    #[test]
+    fn a_later_whole_word_is_found_past_an_embedded_one() {
+        assert_eq!(whole_word("resend or send", "send"), Some(10));
+        assert_eq!(whole_word("sender", "send"), None);
+        assert_eq!(whole_word("send", "send"), Some(0));
+        assert_eq!(whole_word("café send", "send"), Some(6));
+    }
+
+    #[test]
+    fn overlap_ignores_filler_case_short_words_and_plurals() {
+        assert_eq!(overlap("Settings", "setting"), 1);
+        assert_eq!(overlap("SETTINGS", "the settings gear"), 1);
+        assert_eq!(overlap("Close Tab", "the tab close button"), 1);
+        assert_eq!(overlap("Next Page", "next button at the bottom"), 0);
+        assert_eq!(overlap("A", "a"), 0);
+        assert_eq!(overlap("", "anything"), 0);
+        assert_eq!(overlap("Bus", "bus stop"), 1);
+    }
+
+    #[test]
+    fn overlap_counts_repeated_label_words_once() {
+        assert_eq!(overlap("Save save", "save"), 1);
+    }
+
+    #[test]
+    fn overlap_splits_on_punctuation() {
+        assert_eq!(overlap("Export-PDF", "export as pdf"), 2);
+        assert_eq!(overlap("user@example.com", "example account"), 1);
+    }
 }

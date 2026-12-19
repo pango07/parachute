@@ -124,4 +124,206 @@ mod tests {
         assert!(matches!(assess("open_url", &json!({"url": "file:///etc/passwd"}), &ctx("")), Verdict::Block(_)));
         assert_eq!(assess("open_url", &json!({"url": "https://example.com"}), &ctx("")), Verdict::Allow);
     }
+
+    fn click(label: &str) -> Verdict {
+        assess("click", &json!({"text": label, "description": label}), &ctx("Safari"))
+    }
+
+    fn keys(keys: &str, app: &str) -> Verdict {
+        assess("press_keys", &json!({"keys": keys}), &ctx(app))
+    }
+
+    fn confirm(reason: &str) -> Verdict {
+        Verdict::Confirm(reason.into())
+    }
+
+    #[test]
+    fn every_commit_word_holds_a_click() {
+        for word in COMMIT_WORDS {
+            assert!(matches!(click(word), Verdict::Confirm(r) if r.starts_with("Clicking “")), "{word}");
+            assert!(matches!(click(&word.to_uppercase()), Verdict::Confirm(_)), "{word}");
+        }
+        assert_eq!(click("Send"), confirm("Clicking “send”"));
+    }
+
+    #[test]
+    fn commit_labels_are_found_inside_longer_labels_whatever_their_case() {
+        for label in ["SEND", "Send now", "Delete Account", "Buy Now", "Post…", "Pay $12.00", "Share…", "Place Order", "Move to Trash", "Apple Pay"] {
+            assert!(matches!(click(label), Verdict::Confirm(_)), "{label}");
+        }
+        assert_eq!(click("Place Order"), confirm("Clicking “place order”"));
+        assert_eq!(click("Reply All"), confirm("Clicking “reply all”"));
+    }
+
+    #[test]
+    fn words_merely_containing_a_commit_word_pass() {
+        for label in ["Sender", "Resend", "Posts", "Deleted Items", "PayPal", "Shared with me", "Buyer guide", "Removed", "Confirmation", "Cancel", "Save", ""] {
+            assert_eq!(click(label), Verdict::Allow, "{label}");
+        }
+    }
+
+    #[test]
+    fn a_click_is_held_if_either_its_text_or_description_commits() {
+        let held = |args: Value| assess("click", &args, &ctx("Safari"));
+        assert!(matches!(held(json!({"text": "Cancel", "description": "the Send button"})), Verdict::Confirm(_)));
+        assert!(matches!(held(json!({"text": "Submit", "description": "blue button"})), Verdict::Confirm(_)));
+        assert_eq!(held(json!({"text": "Delete", "description": "Send"})), confirm("Clicking “delete”"));
+        assert_eq!(held(json!({"id": 12})), Verdict::Allow);
+        assert_eq!(held(json!({"x": 1.0, "y": 2.0, "description": "the control at 1,2"})), Verdict::Allow);
+    }
+
+    #[test]
+    fn commit_words_only_matter_for_clicks() {
+        let app = ctx("Safari");
+        assert_eq!(assess("type_text", &json!({"text": "please send and delete"}), &app), Verdict::Allow);
+        assert_eq!(assess("scroll", &json!({"direction": "down", "text": "Send"}), &app), Verdict::Allow);
+        assert_eq!(assess("open_app", &json!({"name": "Send Anywhere"}), &app), Verdict::Allow);
+        assert_eq!(assess("drag", &json!({"to_text": "Trash", "to_description": "Trash"}), &app), Verdict::Allow);
+    }
+
+    #[test]
+    fn return_sends_in_every_messaging_app() {
+        for app in MESSAGING_APPS {
+            assert_eq!(keys("return", app), confirm(&format!("Sending in {app}")), "{app}");
+        }
+        assert_eq!(keys("return", "Slack"), confirm("Sending in Slack"));
+        assert_eq!(keys("Return", "Microsoft Outlook"), confirm("Sending in Microsoft Outlook"));
+        assert_eq!(keys("enter", "Discord"), confirm("Sending in Discord"));
+        assert_eq!(keys("cmd+return", "Mail"), confirm("Sending in Mail"));
+        assert_eq!(keys("shift+return", "Messages"), confirm("Sending in Messages"));
+    }
+
+    #[test]
+    fn return_runs_a_command_in_every_terminal() {
+        for app in TERMINALS {
+            assert_eq!(keys("return", app), confirm(&format!("Running a command in {app}")), "{app}");
+        }
+        assert_eq!(keys("return", "iTerm2"), confirm("Running a command in iTerm2"));
+        assert_eq!(keys("enter", "Ghostty"), confirm("Running a command in Ghostty"));
+    }
+
+    #[test]
+    fn return_elsewhere_passes() {
+        for app in ["Safari", "Finder", "Notes", "Mailchimp", "Slack Helper", "Terminal Pro", ""] {
+            assert_eq!(keys("return", app), Verdict::Allow, "{app}");
+        }
+    }
+
+    #[test]
+    fn other_keys_in_chat_apps_pass() {
+        for combo in ["tab", "escape", "cmd+k", "a", "down", "shift+tab"] {
+            assert_eq!(keys(combo, "Slack"), Verdict::Allow, "{combo}");
+            assert_eq!(keys(combo, "Terminal"), Verdict::Allow, "{combo}");
+        }
+    }
+
+    #[test]
+    fn cmd_delete_is_held_everywhere() {
+        for combo in ["cmd+delete", "cmd+backspace", "Cmd+Delete", "cmd+shift+delete", "cmd+opt+backspace"] {
+            assert_eq!(keys(combo, "Finder"), confirm("Deleting"), "{combo}");
+        }
+        assert_eq!(keys("cmd+delete", "Slack"), confirm("Deleting"));
+    }
+
+    #[test]
+    fn delete_without_cmd_passes() {
+        for combo in ["delete", "backspace", "opt+delete", "ctrl+backspace", "cmd+d"] {
+            assert_eq!(keys(combo, "Finder"), Verdict::Allow, "{combo}");
+        }
+    }
+
+    #[test]
+    fn unparsable_keys_are_not_judged_here() {
+        assert_eq!(keys("hyper+return", "Slack"), Verdict::Allow);
+        assert_eq!(keys("", "Slack"), Verdict::Allow);
+        assert_eq!(assess("press_keys", &json!({}), &ctx("Slack")), Verdict::Allow);
+    }
+
+    #[test]
+    fn typing_with_submit_is_held_only_where_return_would_be() {
+        let typed = |submit: Value, app: &str| assess("type_text", &json!({"text": "hi", "submit": submit}), &ctx(app));
+        assert_eq!(typed(json!(true), "Slack"), confirm("Sending in Slack"));
+        assert_eq!(typed(json!(true), "Terminal"), confirm("Running a command in Terminal"));
+        assert_eq!(typed(json!(true), "Notes"), Verdict::Allow);
+        assert_eq!(typed(json!(false), "Slack"), Verdict::Allow);
+        assert_eq!(typed(json!("yes"), "Slack"), Verdict::Allow);
+        assert_eq!(assess("type_text", &json!({"text": "hi"}), &ctx("Slack")), Verdict::Allow);
+    }
+
+    #[test]
+    fn marked_steps_are_held_whatever_they_are() {
+        let marked = |tool: &str| assess(tool, &json!({"sensitive": true}), &ctx("Safari"));
+        for tool in ["click", "type_text", "press_keys", "scroll", "drag", "open_app"] {
+            assert_eq!(marked(tool), confirm("Doing something that can't be undone"), "{tool}");
+        }
+        assert_eq!(assess("open_url", &json!({"url": "https://a.b", "sensitive": true}), &ctx("")), confirm("Doing something that can't be undone"));
+    }
+
+    #[test]
+    fn a_specific_reason_wins_over_the_mark() {
+        assert_eq!(assess("click", &json!({"text": "Send", "sensitive": true}), &ctx("Safari")), confirm("Clicking “send”"));
+        assert_eq!(assess("press_keys", &json!({"keys": "return", "sensitive": true}), &ctx("Slack")), confirm("Sending in Slack"));
+    }
+
+    #[test]
+    fn only_a_true_mark_counts() {
+        for mark in [json!(false), json!("true"), json!(1), json!(null)] {
+            assert_eq!(assess("click", &json!({"id": 3, "sensitive": mark}), &ctx("Safari")), Verdict::Allow, "{mark}");
+        }
+    }
+
+    #[test]
+    fn password_fields_block_typing_even_when_marked() {
+        let secure = Context { front_app: "Slack", secure_field_focused: true };
+        let blocked = Verdict::Block("The focused field is a password field. Ask the user to type it themselves.".into());
+        assert_eq!(assess("type_text", &json!({"text": "hunter2"}), &secure), blocked);
+        assert_eq!(assess("type_text", &json!({"text": "hunter2", "sensitive": true, "submit": true}), &secure), blocked);
+    }
+
+    #[test]
+    fn password_fields_only_block_typing() {
+        let secure = Context { front_app: "Safari", secure_field_focused: true };
+        assert_eq!(assess("press_keys", &json!({"keys": "return"}), &secure), Verdict::Allow);
+        assert_eq!(assess("click", &json!({"text": "Sign in"}), &secure), Verdict::Allow);
+    }
+
+    #[test]
+    fn only_web_links_open() {
+        let blocked = Verdict::Block("Only http and https links can be opened.".into());
+        for url in ["file:///etc/passwd", "javascript:alert(1)", "ssh://host", "x-apple.systempreferences:", "mailto:a@b.c", "ftp://a.b", "example.com", "", " https://a.b", "https:/a.b"] {
+            assert_eq!(assess("open_url", &json!({"url": url}), &ctx("")), blocked, "{url}");
+        }
+        assert_eq!(assess("open_url", &json!({}), &ctx("")), blocked);
+        assert_eq!(assess("open_url", &json!({"url": "file:///x", "sensitive": true}), &ctx("")), blocked);
+        for url in ["https://example.com", "http://localhost:3000", "HTTPS://EXAMPLE.COM/Path"] {
+            assert_eq!(assess("open_url", &json!({"url": url}), &ctx("")), Verdict::Allow, "{url}");
+        }
+    }
+
+    #[test]
+    fn plain_actions_pass() {
+        let app = ctx("Slack");
+        assert_eq!(assess("click", &json!({"text": "General"}), &app), Verdict::Allow);
+        assert_eq!(assess("type_text", &json!({"text": "hello"}), &app), Verdict::Allow);
+        assert_eq!(assess("scroll", &json!({"direction": "down"}), &app), Verdict::Allow);
+        assert_eq!(assess("open_app", &json!({"name": "Notes"}), &app), Verdict::Allow);
+        assert_eq!(assess("wait", &json!({"seconds": 1.0}), &app), Verdict::Allow);
+    }
+
+    #[test]
+    fn parsed_commands_are_screened_as_the_act_tool_runs_them() {
+        let screen = |command: &str, app: &str| {
+            let (tool, args) = crate::commands::parse(command).unwrap();
+            assess(tool, &args, &ctx(app))
+        };
+        assert!(matches!(screen("c \"Send\"", "Safari"), Verdict::Confirm(_)));
+        assert!(matches!(screen("dc \"Delete\"", "Finder"), Verdict::Confirm(_)));
+        assert!(matches!(screen("k return", "Slack"), Verdict::Confirm(_)));
+        assert!(matches!(screen("k cmd+delete", "Finder"), Verdict::Confirm(_)));
+        assert!(matches!(screen("!c 42", "Safari"), Verdict::Confirm(_)));
+        assert!(matches!(screen("u file:///etc/passwd", "Safari"), Verdict::Block(_)));
+        assert_eq!(screen("c 42", "Safari"), Verdict::Allow);
+        assert_eq!(screen("k return", "Safari"), Verdict::Allow);
+        assert_eq!(screen("u https://example.com", "Safari"), Verdict::Allow);
+    }
 }

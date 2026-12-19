@@ -394,4 +394,181 @@ mod tests {
         assert!(parse("M0 0").is_err());
         assert!(parse("M0 0 L5").is_err());
     }
+
+    fn end(seg: Seg) -> P {
+        match seg {
+            Seg::Move(p) | Seg::Line(p) | Seg::Cubic(_, _, p) => p,
+            Seg::Close => panic!("a close has no end"),
+        }
+    }
+
+    #[test]
+    fn repeated_numbers_repeat_the_command() {
+        assert_eq!(
+            parse("M0 0 L1 1 2 2 H5 6 V7 8").unwrap(),
+            vec![
+                Seg::Move((0.0, 0.0)),
+                Seg::Line((1.0, 1.0)),
+                Seg::Line((2.0, 2.0)),
+                Seg::Line((5.0, 2.0)),
+                Seg::Line((6.0, 2.0)),
+                Seg::Line((6.0, 7.0)),
+                Seg::Line((6.0, 8.0)),
+            ]
+        );
+        let segs = parse("M0 0 C1 1 2 2 3 3 4 4 5 5 6 6").unwrap();
+        assert_eq!(segs.len(), 3);
+        assert!(close(end(segs[2]), (6.0, 6.0)));
+    }
+
+    #[test]
+    fn relative_curves_are_measured_from_the_current_point() {
+        assert_eq!(
+            parse("M10 10 c 1 2 3 4 5 6").unwrap()[1],
+            Seg::Cubic((11.0, 12.0), (13.0, 14.0), (15.0, 16.0))
+        );
+        assert_eq!(parse("m5 5 m1 1 l1 0").unwrap(), vec![Seg::Move((5.0, 5.0)), Seg::Move((6.0, 6.0)), Seg::Line((7.0, 6.0))]);
+    }
+
+    #[test]
+    fn close_returns_to_the_last_move() {
+        let segs = parse("M10 10 L20 10 Z m5 5 l1 0").unwrap();
+        assert_eq!(segs[2], Seg::Close);
+        assert_eq!(segs[3], Seg::Move((15.0, 15.0)));
+        assert_eq!(segs[4], Seg::Line((16.0, 15.0)));
+    }
+
+    #[test]
+    fn numbers_after_a_close_need_a_command() {
+        assert!(parse("M0 0 L1 1 Z 5 5").is_err());
+        assert!(parse("M0 0 L1 1 Z L5 5").is_ok());
+    }
+
+    #[test]
+    fn quadratics_become_exact_cubics() {
+        let segs = parse("M0 0 Q 30 60 90 0").unwrap();
+        let Seg::Cubic(c1, c2, e) = segs[1] else { panic!("{segs:?}") };
+        assert!(close(c1, (20.0, 40.0)) && close(c2, (50.0, 40.0)) && close(e, (90.0, 0.0)), "{segs:?}");
+    }
+
+    #[test]
+    fn smooth_curves_without_a_previous_curve_start_at_the_current_point() {
+        let Seg::Cubic(c1, _, _) = parse("M5 5 S 10 10 20 5").unwrap()[1] else { panic!() };
+        assert!(close(c1, (5.0, 5.0)));
+        let Seg::Cubic(c1, _, _) = parse("M0 0 C 0 10 10 10 10 0 L 20 0 S 30 10 40 0").unwrap()[3] else { panic!() };
+        assert!(close(c1, (20.0, 0.0)), "a line between resets the reflection");
+        let Seg::Cubic(c1, c2, _) = parse("M0 0 T 30 0").unwrap()[1] else { panic!() };
+        assert!(close(c1, (0.0, 0.0)) && close(c2, (10.0, 0.0)), "a lone T is a straight line");
+        let Seg::Cubic(c1, _, _) = parse("M0 0 C 0 10 10 10 10 0 T 20 0").unwrap()[2] else { panic!() };
+        assert!(close(c1, (10.0, 0.0)), "T does not reflect a cubic's control point");
+    }
+
+    #[test]
+    fn degenerate_arcs_are_lines() {
+        assert_eq!(parse("M0 0 A0 10 0 0 1 20 0").unwrap()[1], Seg::Line((20.0, 0.0)));
+        assert_eq!(parse("M0 0 A10 0 0 0 1 20 0").unwrap()[1], Seg::Line((20.0, 0.0)));
+        assert_eq!(parse("M5 5 A10 10 0 0 1 5 5").unwrap()[1..], [Seg::Line((5.0, 5.0))]);
+    }
+
+    #[test]
+    fn arcs_too_small_to_reach_are_scaled_up() {
+        let segs = parse("M0 0 A1 1 0 0 1 20 0").unwrap();
+        assert!(close(end(*segs.last().unwrap()), (20.0, 0.0)));
+        let ((_, top), (_, bottom)) = bounds(&segs);
+        assert!(top < -9.0 && bottom <= 1e-6, "{segs:?}");
+    }
+
+    #[test]
+    fn arc_flags_pick_the_side_and_the_size() {
+        let low = bounds(&parse("M0 0 A10 10 0 0 0 20 0").unwrap());
+        assert!(low.1.1 > 9.0, "sweep 0 bulges down on screen: {low:?}");
+        let big = parse("M0 0 A10 10 0 1 1 10 10").unwrap();
+        let small = parse("M0 0 A10 10 0 0 1 10 10").unwrap();
+        assert!(big.len() > small.len(), "{big:?} vs {small:?}");
+        assert!(length(&big) > length(&small) * 2.0);
+        for segs in [&big, &small] {
+            assert!(close(end(*segs.last().unwrap()), (10.0, 10.0)));
+        }
+    }
+
+    #[test]
+    fn arc_flags_must_be_zero_or_one() {
+        assert!(parse("M0 0 A10 10 0 2 1 20 0").is_err());
+        assert!(parse("M0 0 A10 10 0 0 x 20 0").is_err());
+    }
+
+    #[test]
+    fn reads_every_number_form() {
+        assert_eq!(
+            parse("M+1 -.5 L1e1 2E-1 L.5.5").unwrap(),
+            vec![Seg::Move((1.0, -0.5)), Seg::Line((10.0, 0.2)), Seg::Line((0.5, 0.5))]
+        );
+        assert_eq!(parse("M0,0,L,3,4").unwrap()[1], Seg::Line((3.0, 4.0)));
+        assert!(parse("M0 0 L1e 2").is_err());
+        assert!(parse("M0 0 L- 2").is_err());
+    }
+
+    #[test]
+    fn unknown_commands_are_refused() {
+        let e = parse("M0 0 X 1 1").unwrap_err().to_string();
+        assert!(e.contains("`X`"), "{e}");
+        assert!(parse("").is_err());
+        assert!(parse("  ,  ").is_err());
+        assert!(parse("M0 0 Z").is_err());
+        assert!(parse("10 10").is_err());
+    }
+
+    #[test]
+    fn bounds_include_control_points() {
+        let segs = parse("M0 0 C 0 -50 100 -50 100 0").unwrap();
+        assert_eq!(bounds(&segs), ((0.0, -50.0), (100.0, 0.0)));
+    }
+
+    #[test]
+    fn fitting_centers_the_short_side() {
+        let segs = parse("M0 0 V100").unwrap();
+        let fitted = fit(&segs, 10.0, 20.0, 50.0, 200.0);
+        assert!(close(end(fitted[0]), (35.0, 20.0)) && close(end(fitted[1]), (35.0, 220.0)), "{fitted:?}");
+        let square = fit(&parse("M-10 -10 L10 10").unwrap(), 0.0, 0.0, 100.0, 100.0);
+        assert!(close(end(square[0]), (0.0, 0.0)) && close(end(square[1]), (100.0, 100.0)), "{square:?}");
+    }
+
+    #[test]
+    fn fitting_keeps_closes_and_curve_shape() {
+        let segs = parse("M0 0 Q 5 10 10 0 Z").unwrap();
+        let fitted = fit(&segs, 0.0, 0.0, 20.0, 20.0);
+        assert_eq!(fitted.len(), segs.len());
+        assert_eq!(fitted[2], Seg::Close);
+        let ((x0, y0), (x1, y1)) = bounds(&fitted);
+        assert!(x0 >= -1e-9 && y0 >= -1e-9 && x1 <= 20.0 + 1e-9 && y1 <= 20.0 + 1e-9, "{fitted:?}");
+    }
+
+    #[test]
+    fn freehand_with_too_few_points() {
+        assert!(through(&[]).is_empty());
+        assert_eq!(through(&[(3.0, 4.0)]), vec![Seg::Move((3.0, 4.0))]);
+        let two = through(&[(0.0, 0.0), (30.0, 0.0)]);
+        assert_eq!(two, vec![Seg::Move((0.0, 0.0)), Seg::Cubic((5.0, 0.0), (25.0, 0.0), (30.0, 0.0))]);
+    }
+
+    #[test]
+    fn freehand_ends_each_curve_on_the_next_point() {
+        let points = [(0.0, 0.0), (10.0, 20.0), (30.0, 5.0), (40.0, 40.0)];
+        let segs = through(&points);
+        assert_eq!(segs.len(), points.len());
+        for (seg, point) in segs.iter().zip(points) {
+            assert!(close(end(*seg), point), "{seg:?}");
+        }
+    }
+
+    #[test]
+    fn length_follows_the_pen() {
+        assert!((length(&parse("M0 0 L3 4 Z").unwrap()) - 10.0).abs() < 1e-9);
+        assert!((length(&parse("M0 0 L10 0 M100 100 L100 110").unwrap()) - 20.0).abs() < 1e-9);
+        assert!((length(&parse("M0 0 C 0 0 10 0 10 0").unwrap()) - 10.0).abs() < 1e-9);
+        let circle = parse("M0 0 A10 10 0 1 1 0 20 A10 10 0 1 1 0 0").unwrap();
+        let around = 2.0 * std::f64::consts::PI * 10.0;
+        assert!((length(&circle) - around).abs() / around < 0.05, "{}", length(&circle));
+        assert_eq!(length(&[]), 0.0);
+    }
 }

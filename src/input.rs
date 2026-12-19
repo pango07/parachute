@@ -313,4 +313,135 @@ mod tests {
         assert!(KeyCombo::parse("cmd+bogus").is_err());
         assert!(KeyCombo::parse("hyper+a").is_err());
     }
+
+    fn key(spec: &str) -> CGKeyCode {
+        KeyCombo::parse(spec).unwrap_or_else(|e| panic!("`{spec}`: {e:#}")).key
+    }
+
+    fn flags(spec: &str) -> Vec<CGEventFlags> {
+        KeyCombo::parse(spec).unwrap().modifiers.into_iter().map(|(_, f)| f).collect()
+    }
+
+    #[test]
+    fn named_keys_map_to_mac_virtual_key_codes() {
+        let expected: &[(&str, CGKeyCode)] = &[
+            ("return", 36), ("enter", 36), ("tab", 48), ("space", 49), ("delete", 51), ("backspace", 51),
+            ("escape", 53), ("esc", 53), ("forwarddelete", 117), ("del", 117), ("home", 115), ("end", 119),
+            ("pageup", 116), ("pagedown", 121), ("left", 123), ("right", 124), ("down", 125), ("up", 126),
+            ("f1", 122), ("f2", 120), ("f3", 99), ("f4", 118), ("f5", 96), ("f6", 97),
+            ("f7", 98), ("f8", 100), ("f9", 101), ("f10", 109), ("f11", 103), ("f12", 111),
+        ];
+        for &(name, code) in expected {
+            assert_eq!(key(name), code, "{name}");
+        }
+    }
+
+    #[test]
+    fn characters_map_to_ansi_key_codes() {
+        let expected: &[(&str, CGKeyCode)] = &[
+            ("a", 0), ("s", 1), ("d", 2), ("f", 3), ("h", 4), ("g", 5), ("z", 6), ("x", 7), ("c", 8),
+            ("v", 9), ("b", 11), ("q", 12), ("w", 13), ("e", 14), ("r", 15), ("y", 16), ("t", 17),
+            ("o", 31), ("u", 32), ("i", 34), ("p", 35), ("l", 37), ("j", 38), ("k", 40), ("n", 45), ("m", 46),
+            ("1", 18), ("2", 19), ("3", 20), ("4", 21), ("5", 23), ("6", 22), ("7", 26), ("8", 28), ("9", 25), ("0", 29),
+            ("=", 24), ("-", 27), ("]", 30), ("[", 33), ("'", 39), (";", 41), ("\\", 42), (",", 43), ("/", 44),
+            (".", 47), ("`", 50),
+        ];
+        for &(name, code) in expected {
+            assert_eq!(key(name), code, "{name}");
+        }
+        let mut codes: Vec<CGKeyCode> = expected.iter().map(|&(_, c)| c).collect();
+        codes.sort();
+        codes.dedup();
+        assert_eq!(codes.len(), expected.len(), "two characters share a key code");
+    }
+
+    #[test]
+    fn keys_and_modifiers_ignore_case_and_spaces() {
+        assert_eq!(key("T"), 17);
+        assert_eq!(key("RETURN"), 36);
+        assert_eq!(key(" cmd + shift + t "), 17);
+        assert_eq!(flags("CMD+Shift+t"), vec![CGEventFlags::CGEventFlagCommand, CGEventFlags::CGEventFlagShift]);
+    }
+
+    #[test]
+    fn modifier_aliases_press_the_same_key() {
+        let cmd = (55, CGEventFlags::CGEventFlagCommand);
+        let alt = (58, CGEventFlags::CGEventFlagAlternate);
+        let ctrl = (59, CGEventFlags::CGEventFlagControl);
+        let shift = (56, CGEventFlags::CGEventFlagShift);
+        for (alias, expected) in [
+            ("cmd", cmd), ("command", cmd), ("meta", cmd), ("super", cmd),
+            ("alt", alt), ("option", alt), ("opt", alt),
+            ("ctrl", ctrl), ("control", ctrl),
+            ("shift", shift),
+        ] {
+            let combo = KeyCombo::parse(&format!("{alias}+a")).unwrap();
+            assert_eq!(combo.modifiers.len(), 1, "{alias}");
+            assert_eq!(combo.modifiers[0].0, expected.0, "{alias}");
+            assert_eq!(combo.modifiers[0].1, expected.1, "{alias}");
+            assert_eq!(combo.key, 0, "{alias}");
+        }
+    }
+
+    #[test]
+    fn modifiers_are_pressed_in_the_order_written() {
+        assert_eq!(
+            flags("ctrl+alt+shift+cmd+k"),
+            vec![
+                CGEventFlags::CGEventFlagControl,
+                CGEventFlags::CGEventFlagAlternate,
+                CGEventFlags::CGEventFlagShift,
+                CGEventFlags::CGEventFlagCommand,
+            ]
+        );
+        assert!(flags("return").is_empty());
+    }
+
+    #[test]
+    fn names_are_kept_lowercased_for_rules_to_read() {
+        let combo = KeyCombo::parse("Cmd+Shift+Delete").unwrap();
+        assert_eq!(combo.names, vec!["cmd", "shift", "delete"]);
+        assert!(combo.has("delete") && combo.has("shift"));
+        assert!(!combo.has("Cmd") && !combo.has("return"));
+    }
+
+    #[test]
+    fn malformed_combos_are_refused() {
+        for spec in ["", "   ", "+", "++", "cmd+", "cmd+shift", "a+b", "cmd+ab", "enterr", "f13", "cmd+bogus"] {
+            assert!(KeyCombo::parse(spec).is_err(), "{spec:?}");
+        }
+        let e = KeyCombo::parse("cmd+bogus").unwrap_err().to_string();
+        assert!(e.contains("`bogus`"), "{e}");
+        let e = KeyCombo::parse("hyper+a").unwrap_err().to_string();
+        assert!(e.contains("`hyper`"), "{e}");
+    }
+
+    #[test]
+    fn a_plus_key_cannot_be_written() {
+        assert!(KeyCombo::parse("+").is_err());
+        assert_eq!(key("shift+="), 24);
+    }
+
+    #[test]
+    fn speeds_round_trip_through_their_names() {
+        for speed in [Speed::Deliberate, Speed::Balanced, Speed::Fast] {
+            let name = speed.name();
+            assert!(matches!((Speed::from_name(&name), speed), (Some(Speed::Deliberate), Speed::Deliberate) | (Some(Speed::Balanced), Speed::Balanced) | (Some(Speed::Fast), Speed::Fast)), "{name}");
+        }
+        assert_eq!(Speed::Balanced.name(), "balanced");
+        assert!(matches!(Speed::from_name("FAST"), Some(Speed::Fast)));
+        assert!(Speed::from_name("ludicrous").is_none());
+    }
+
+    #[test]
+    fn faster_speeds_move_and_type_faster() {
+        let speeds = [Speed::Deliberate, Speed::Balanced, Speed::Fast];
+        for pair in speeds.windows(2) {
+            let (slow, fast) = (pair[0], pair[1]);
+            assert!(fast.move_duration() < slow.move_duration(), "{slow:?} vs {fast:?}");
+            let ((slow_chunk, slow_pause), (fast_chunk, fast_pause)) = (slow.typing(), fast.typing());
+            assert!(fast_chunk > slow_chunk && fast_pause < slow_pause, "{slow:?} vs {fast:?}");
+        }
+        assert_eq!(Speed::Deliberate.typing().0, 1);
+    }
 }

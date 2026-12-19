@@ -367,4 +367,367 @@ mod tests {
         assert!(parse("zz 1").is_err());
         assert!(parse("s sideways").is_err());
     }
+
+    fn args(command: &str) -> Value {
+        parse(command).unwrap_or_else(|e| panic!("`{command}`: {e:#}")).1
+    }
+
+    fn action(command: &str) -> &'static str {
+        parse(command).unwrap_or_else(|e| panic!("`{command}`: {e:#}")).0
+    }
+
+    #[test]
+    fn field_prefix_tolerates_whitespace_and_other_fields() {
+        assert_eq!(field_prefix(r#"{"commands" :   "c 1"}"#), "c 1");
+        assert_eq!(field_prefix(r#"{"why": "x", "commands":"k return"}"#), "k return");
+        assert_eq!(field_prefix(r#"{"commands": 5}"#), "");
+        assert_eq!(field_prefix(r#"{"commands""#), "");
+        assert_eq!(field_prefix(r#"{"commands": "#), "");
+        assert_eq!(field_prefix(""), "");
+    }
+
+    #[test]
+    fn field_prefix_decodes_json_escapes() {
+        assert_eq!(field_prefix(r#"{"commands": "a\nb\tc\\d\/e\"f\rg"}"#), "a\nb\tc\\d/e\"f\rg");
+        assert_eq!(field_prefix(r#"{"commands": "café"}"#), "café");
+        assert_eq!(field_prefix(r#"{"commands": "😀!"}"#), "😀!");
+        assert_eq!(field_prefix(r#"{"commands": "\udc00"}"#), "\u{fffd}");
+    }
+
+    #[test]
+    fn field_prefix_holds_back_a_split_escape() {
+        assert_eq!(field_prefix(r#"{"commands": "ab\"#), "ab");
+        assert_eq!(field_prefix(r#"{"commands": "ab\u00"#), "ab");
+        assert_eq!(field_prefix(r#"{"commands": "ab\ud83d"#), "ab");
+        assert_eq!(field_prefix(r#"{"commands": "ab\ud83d\ude"#), "ab");
+    }
+
+    #[test]
+    fn field_prefix_only_grows_as_the_json_streams_in() {
+        let raw = r#"{"commands": "c 17\nt \"a; b\" café 😀\nk cmd+t\\x"}"#;
+        let full = field_prefix(raw);
+        assert_eq!(full, "c 17\nt \"a; b\" café 😀\nk cmd+t\\x");
+        let mut previous = String::new();
+        for i in raw.char_indices().map(|(i, _)| i).chain([raw.len()]) {
+            let now = field_prefix(&raw[..i]);
+            assert!(now.starts_with(&previous), "cut at {i}: {previous:?} then {now:?}");
+            assert!(full.starts_with(&now), "cut at {i}: {now:?}");
+            previous = now;
+        }
+    }
+
+    #[test]
+    fn splits_on_newlines_and_semicolons_and_skips_blanks() {
+        let text = "c 1\n\n  ;  ; k return  \r\n t hi;w 1";
+        assert_eq!(Splitter::default().finish(text), vec!["c 1", "k return", "t hi", "w 1"]);
+        assert!(Splitter::default().finish("").is_empty());
+        assert!(Splitter::default().finish(" \n ; \n").is_empty());
+    }
+
+    #[test]
+    fn quoted_text_keeps_semicolons_and_newlines() {
+        let text = "t \"a; b\nc\"\nk return";
+        assert_eq!(Splitter::default().finish(text), vec!["t \"a; b\nc\"", "k return"]);
+    }
+
+    #[test]
+    fn streaming_one_char_at_a_time_gives_the_same_commands() {
+        let text = "c 17\nt \"x; y\";k cmd+t\nbox 4 red : naïve 😀\nw 1";
+        let whole = Splitter::default().finish(text);
+        let mut split = Splitter::default();
+        let mut streamed = Vec::new();
+        for (i, _) in text.char_indices() {
+            streamed.extend(split.push(&text[..i]));
+        }
+        streamed.extend(split.finish(text));
+        assert_eq!(streamed, whole);
+        assert_eq!(whole, vec!["c 17", "t \"x; y\"", "k cmd+t", "box 4 red : naïve 😀", "w 1"]);
+    }
+
+    #[test]
+    fn a_command_is_held_until_its_line_ends() {
+        let mut split = Splitter::default();
+        assert!(split.push("t hel").is_empty());
+        assert!(split.push("t hello").is_empty());
+        assert_eq!(split.push("t hello\n"), vec!["t hello"]);
+        assert!(split.push("t hello\n").is_empty());
+        assert_eq!(split.finish("t hello\nk tab"), vec!["k tab"]);
+    }
+
+    #[test]
+    fn verbs_are_case_insensitive_and_have_long_forms() {
+        assert_eq!(parse("C 17").unwrap(), ("click", json!({"id": 17})));
+        assert_eq!(parse("click 17").unwrap(), ("click", json!({"id": 17})));
+        assert_eq!(parse("type hi").unwrap(), ("type_text", json!({"text": "hi"})));
+        assert_eq!(parse("key tab").unwrap(), ("press_keys", json!({"keys": "tab"})));
+        assert_eq!(parse("keys tab").unwrap(), ("press_keys", json!({"keys": "tab"})));
+        assert_eq!(parse("scroll up").unwrap(), ("scroll", json!({"direction": "up"})));
+        assert_eq!(action("drag 1 -> 2"), "drag");
+        assert_eq!(parse("wait 2").unwrap(), ("wait", json!({"seconds": 2.0})));
+        assert_eq!(parse("open Notes").unwrap(), ("open_app", json!({"name": "Notes"})));
+        assert_eq!(parse("url https://a.b").unwrap(), ("open_url", json!({"url": "https://a.b"})));
+        assert_eq!(parse("point 3").unwrap(), ("point", json!({"id": 3})));
+        assert_eq!(action("BOX 3"), "draw");
+        assert_eq!(args("Circle 3")["shape"], "circle");
+        assert_eq!(parse("CLEAR").unwrap(), ("clear", json!({})));
+    }
+
+    #[test]
+    fn unknown_verbs_name_themselves() {
+        let e = parse("tap 17").unwrap_err().to_string();
+        assert!(e.contains("`tap`"), "{e}");
+        assert!(parse("").is_err());
+        assert!(parse("   ").is_err());
+        assert!(parse("!").is_err());
+    }
+
+    #[test]
+    fn click_targets_by_id_name_or_position() {
+        assert_eq!(args("c   17  "), json!({"id": 17}));
+        assert_eq!(args("c \"Save\""), json!({"text": "Save", "description": "Save"}));
+        assert_eq!(args("c \"Save; all\""), json!({"text": "Save; all", "description": "Save; all"}));
+        assert_eq!(args("c Save As"), json!({"text": "Save As", "description": "Save As"}));
+        assert_eq!(args("c 420,615"), json!({"x": 420.0, "y": 615.0, "description": "the control at 420,615"}));
+        assert_eq!(args("c 420, 615"), json!({"x": 420.0, "y": 615.0, "description": "the control at 420,615"}));
+        assert_eq!(args("c 12.5,30"), json!({"x": 12.5, "y": 30.0, "description": "the control at 12.5,30"}));
+    }
+
+    #[test]
+    fn a_quoted_number_is_a_name_not_an_id() {
+        assert_eq!(args("c \"17\""), json!({"text": "17", "description": "17"}));
+        assert_eq!(args("c 17.5"), json!({"text": "17.5", "description": "17.5"}));
+        assert_eq!(args("c 1,two"), json!({"text": "1,two", "description": "1,two"}));
+    }
+
+    #[test]
+    fn clicks_and_pointing_need_a_target() {
+        for command in ["c", "c   ", "dc", "rc", "p"] {
+            assert!(parse(command).is_err(), "{command}");
+        }
+    }
+
+    #[test]
+    fn double_and_right_clicks_take_every_target_form() {
+        assert_eq!(args("dc \"File\""), json!({"text": "File", "description": "File", "clicks": 2}));
+        assert_eq!(args("dc 10,20"), json!({"x": 10.0, "y": 20.0, "description": "the control at 10,20", "clicks": 2}));
+        assert_eq!(args("rc \"File\""), json!({"text": "File", "description": "File", "button": "right"}));
+        assert_eq!(args("rc 10,20")["button"], "right");
+        assert_eq!(action("DC 1"), "click");
+        assert_eq!(action("rc 1"), "click");
+    }
+
+    #[test]
+    fn point_takes_every_target_form() {
+        assert_eq!(args("p \"Save\""), json!({"text": "Save", "description": "Save"}));
+        assert_eq!(args("p 1,2"), json!({"x": 1.0, "y": 2.0, "description": "the control at 1,2"}));
+    }
+
+    #[test]
+    fn typed_text_is_kept_as_written() {
+        assert_eq!(args("t Video Ideas"), json!({"text": "Video Ideas"}));
+        assert_eq!(args("t \"  padded  \""), json!({"text": "  padded  "}));
+        assert_eq!(args("t say \"hi\" now"), json!({"text": "say \"hi\" now"}));
+        assert_eq!(args("t \"unclosed"), json!({"text": "\"unclosed"}));
+        assert_eq!(args("t \"\""), json!({"text": ""}));
+        assert_eq!(args("t"), json!({"text": ""}));
+        assert_eq!(args("t CamelCase: ok"), json!({"text": "CamelCase: ok"}));
+    }
+
+    #[test]
+    fn keys_pass_through_verbatim_and_must_be_given() {
+        assert_eq!(args("k cmd+shift+n"), json!({"keys": "cmd+shift+n"}));
+        assert_eq!(args("k Return"), json!({"keys": "Return"}));
+        let e = parse("k").unwrap_err().to_string();
+        assert!(e.contains("k cmd+t"), "{e}");
+        assert!(parse("k   ").is_err());
+    }
+
+    #[test]
+    fn scroll_takes_a_direction_an_amount_and_a_place() {
+        for direction in ["up", "down", "left", "right"] {
+            assert_eq!(args(&format!("s {direction}")), json!({"direction": direction}));
+        }
+        assert_eq!(args("s down 5"), json!({"direction": "down", "amount": 5}));
+        assert_eq!(args("s up @ 500,300"), json!({"direction": "up", "x": 500.0, "y": 300.0, "description": "the control at 500,300"}));
+        assert_eq!(args("s up 2 @ \"Inbox\""), json!({"direction": "up", "amount": 2, "text": "Inbox", "description": "Inbox"}));
+        assert_eq!(args("s down@12"), json!({"direction": "down", "id": 12}));
+    }
+
+    #[test]
+    fn malformed_scrolls_are_refused() {
+        assert!(parse("s").is_err());
+        assert!(parse("s @ 12").is_err());
+        assert!(parse("s down lots").is_err());
+        assert!(parse("s down 2.5").is_err());
+        assert!(parse("s down 3 @").is_err());
+    }
+
+    #[test]
+    fn drag_reads_both_ends() {
+        assert_eq!(
+            args("d 17 -> 420,615"),
+            json!({"from_id": 17, "to_x": 420.0, "to_y": 615.0, "to_description": "the control at 420,615"})
+        );
+        assert_eq!(
+            args("d \"Report.pdf\" -> \"Trash\""),
+            json!({"from_text": "Report.pdf", "from_description": "Report.pdf", "to_text": "Trash", "to_description": "Trash"})
+        );
+        assert_eq!(args("d 1,2->3"), json!({"from_x": 1.0, "from_y": 2.0, "from_description": "the control at 1,2", "to_id": 3}));
+        assert!(parse("d 17 420,615").is_err());
+        assert!(parse("d 17 ->").is_err());
+        assert!(parse("d -> 4").is_err());
+    }
+
+    #[test]
+    fn wait_takes_seconds() {
+        assert_eq!(args("w 1.5"), json!({"seconds": 1.5}));
+        assert_eq!(args("w 3"), json!({"seconds": 3.0}));
+        assert!(parse("w").is_err());
+        assert!(parse("w soon").is_err());
+        assert!(parse("w 1 s").is_err());
+    }
+
+    #[test]
+    fn open_unquotes_app_names_but_url_is_verbatim() {
+        assert_eq!(args("o Visual Studio Code"), json!({"name": "Visual Studio Code"}));
+        assert_eq!(args("o \"Visual Studio Code\""), json!({"name": "Visual Studio Code"}));
+        assert_eq!(args("u https://example.com/a?b=c;d"), json!({"url": "https://example.com/a?b=c;d"}));
+    }
+
+    #[test]
+    fn bang_marks_any_command_sensitive() {
+        assert_eq!(parse("!c 42").unwrap(), ("click", json!({"id": 42, "sensitive": true})));
+        assert_eq!(parse("! c 42").unwrap(), ("click", json!({"id": 42, "sensitive": true})));
+        assert_eq!(parse("  !k return").unwrap(), ("press_keys", json!({"keys": "return", "sensitive": true})));
+        for command in ["!t hello", "!dc 3", "!rc 3", "!s down", "!d 1 -> 2", "!o Mail", "!u https://a.b", "!box 3", "!w 1"] {
+            assert_eq!(args(command)["sensitive"], true, "{command}");
+        }
+        assert_eq!(parse("!clear").unwrap(), ("clear", json!({"sensitive": true})));
+        assert!(args("c 42").get("sensitive").is_none());
+        assert_eq!(args("t !important"), json!({"text": "!important"}));
+    }
+
+    #[test]
+    fn drawings_take_every_target_form() {
+        assert_eq!(args("box 17"), json!({"shape": "box", "id": 17}));
+        assert_eq!(args("circle \"Total\" red"), json!({"shape": "circle", "text": "Total", "description": "Total", "color": "red"}));
+        assert_eq!(args("circle 500,400"), json!({"shape": "circle", "x": 500.0, "y": 400.0, "description": "the control at 500,400"}));
+        assert_eq!(args("underline 230,410,610,430"), json!({"shape": "underline", "rect": [230.0, 410.0, 610.0, 430.0]}));
+        assert_eq!(args("highlight 230, 410, 610, 430"), json!({"shape": "highlight", "rect": [230.0, 410.0, 610.0, 430.0]}));
+        assert_eq!(args("arrow 17 : Click this"), json!({"shape": "arrow", "id": 17, "note": "Click this"}));
+        assert_eq!(args("note 17 : Then pick PDF"), json!({"shape": "note", "id": 17, "note": "Then pick PDF"}));
+    }
+
+    #[test]
+    fn drawings_need_a_target() {
+        for command in ["box", "circle red", "arrow : here", "underline thick", "highlight"] {
+            assert!(parse(command).is_err(), "{command}");
+        }
+    }
+
+    #[test]
+    fn style_words_come_in_any_order() {
+        let expected = json!({"shape": "box", "id": 17, "color": "red", "weight": "thick", "filled": true, "size": 40.0});
+        assert_eq!(args("box 17 red thick filled size 40"), expected);
+        assert_eq!(args("box 17 size 40 filled thick red"), expected);
+        assert_eq!(args("box 17 thick size 40 red filled"), expected);
+    }
+
+    #[test]
+    fn style_words_are_read_whatever_their_case() {
+        assert_eq!(args("box 17 THIN")["weight"], "thin");
+        assert_eq!(args("box 17 bold")["weight"], "bold");
+        assert_eq!(args("box 17 Filled")["filled"], true);
+        assert_eq!(args("box 17 #FF00aa")["color"], "#FF00aa");
+        for color in ["yellow", "blue", "red", "green", "orange", "purple", "pink", "white"] {
+            assert_eq!(args(&format!("box 17 {color}"))["color"], color);
+        }
+    }
+
+    #[test]
+    fn words_that_are_not_style_stay_in_the_target() {
+        assert_eq!(args("box Save As"), json!({"shape": "box", "text": "Save As", "description": "Save As"}));
+        assert_eq!(args("box 17 #12345"), json!({"shape": "box", "text": "17 #12345", "description": "17 #12345"}));
+        assert_eq!(args("box 17 size big")["text"], "17 size big");
+        let boxed = args("box 17 cursive");
+        assert!(boxed.get("hand").is_none());
+        assert_eq!(boxed["text"], "17 cursive");
+    }
+
+    #[test]
+    fn notes_split_at_the_first_colon_outside_quotes() {
+        assert_eq!(args("box 17 : at 10:30")["note"], "at 10:30");
+        assert_eq!(args("box 17 : \"a: b\"")["note"], "a: b");
+        assert_eq!(
+            args("box \"Time: now\" : here"),
+            json!({"shape": "box", "text": "Time: now", "description": "Time: now", "note": "here"})
+        );
+        assert!(args("box 17 :").get("note").is_none());
+        assert!(args("box 17 :   ").get("note").is_none());
+    }
+
+    #[test]
+    fn a_note_needs_its_text() {
+        assert!(parse("note 17").is_err());
+        assert!(parse("note 17 :").is_err());
+        assert!(parse("note 17 : \"\"").is_err());
+    }
+
+    #[test]
+    fn arrows_take_a_tail_point() {
+        assert_eq!(
+            args("arrow 100,200 -> 300,400,500,600 blue"),
+            json!({"shape": "arrow", "from_x": 100.0, "from_y": 200.0, "rect": [300.0, 400.0, 500.0, 600.0], "color": "blue"})
+        );
+        assert_eq!(
+            args("arrow 500,900 -> \"Save\""),
+            json!({"shape": "arrow", "from_x": 500.0, "from_y": 900.0, "text": "Save", "description": "Save"})
+        );
+        assert!(parse("arrow 17 -> 12").is_err());
+        assert!(parse("arrow 500,900 ->").is_err());
+    }
+
+    #[test]
+    fn write_takes_a_hand_and_needs_text() {
+        for hand in ["cursive", "script", "brush", "hand", "marker", "chalk", "print"] {
+            assert_eq!(args(&format!("write 500,400 {hand} : Sam"))["hand"], hand);
+        }
+        assert_eq!(args("write 1,2 Fancy : x")["hand"], "fancy");
+        assert_eq!(
+            args("write 100,100,400,200 : Sam Rivera"),
+            json!({"shape": "write", "rect": [100.0, 100.0, 400.0, 200.0], "text_to_write": "Sam Rivera"})
+        );
+        assert_eq!(args("write \"Name\" : Sam")["text"], "Name");
+        assert_eq!(args("write cursive : Hi"), json!({"shape": "write", "hand": "cursive", "text_to_write": "Hi"}));
+        assert!(parse("write 500,400").is_err());
+        assert!(parse("write 500,400 :").is_err());
+    }
+
+    #[test]
+    fn path_takes_svg_data_after_the_colon() {
+        assert_eq!(args("path : M0 0 L10 10"), json!({"shape": "path", "d": "M0 0 L10 10"}));
+        assert_eq!(
+            args("path 500,400 size 200 : M0 0 L1 1"),
+            json!({"shape": "path", "x": 500.0, "y": 400.0, "description": "the control at 500,400", "size": 200.0, "d": "M0 0 L1 1"})
+        );
+        assert!(parse("path 300,200,700,600").is_err());
+        assert!(parse("path :").is_err());
+    }
+
+    #[test]
+    fn freehand_lines_need_two_grid_points() {
+        assert_eq!(
+            args("draw 100,100 140,160 thick red"),
+            json!({"shape": "draw", "points": [[100.0, 100.0], [140.0, 160.0]], "weight": "thick", "color": "red"})
+        );
+        assert!(parse("draw 100,100").is_err());
+        assert!(parse("draw").is_err());
+        assert!(parse("draw 1,1 here 2,2").is_err());
+        assert!(parse("draw 1,1 2").is_err());
+    }
+
+    #[test]
+    fn clear_ignores_anything_after_it() {
+        assert_eq!(parse("clear all").unwrap(), ("clear", json!({})));
+    }
 }
