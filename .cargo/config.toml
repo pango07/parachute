@@ -1,0 +1,5 @@
+# libwebrtc's prebuilt Windows library is linked statically and built against
+# the static C runtime (/MT), so everything linked with it must use that
+# runtime too. It also means parachute.exe needs no Visual C++ redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

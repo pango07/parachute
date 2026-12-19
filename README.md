@@ -44,6 +44,10 @@ Setup asks for your key, then for Screen Recording and Accessibility (the microp
 
 The install script signs the app with your Apple Development identity so macOS keeps its permissions across rebuilds. Without one, run `PARACHUTE_SIGN_IDENTITY=- ./scripts/install-macos.sh` to sign ad hoc; macOS will then ask for the permissions again after each rebuild. `parachute doctor` checks every permission, and logs go to `~/Library/Logs/Parachute/parachute.log`.
 
+### Windows (preview)
+
+A Windows build is in progress and not yet tested on a real PC. Build it on a Mac with `scripts/build-windows.sh`, which cross-compiles `target/Parachute-windows.zip`; on the PC, unzip it and run `install-windows.ps1` from the folder. It needs 64-bit Windows 11 and the same OpenAI key. It is not code-signed yet, so SmartScreen warns on first start. [docs/windows.md](docs/windows.md) covers installing, the first-run checklist, logs and known limitations.
+
 ## How it works
 
 <p align="center">
@@ -58,14 +62,14 @@ Two OpenAI models share the work. GPT-Live is the voice: it hears you, watches y
 
 Also:
 
-- **Mac only, for now.** See the roadmap.
+- **Windows is a preview.** See [docs/windows.md](docs/windows.md).
 - **Some apps describe their controls poorly** to accessibility; there Parachute falls back to reading the screen and misses more often.
 - **Safety is rules and a countdown,** with no second model reviewing risky actions as Skydive has.
 - **Long tasks can reach your key’s rate limit,** since every screenshot counts toward it.
 
 ## Roadmap
 
-- **Windows.** The model side is portable; screen capture, accessibility, input and the overlay need Windows versions. It is the next big piece of work.
+- **Windows.** A preview build exists; it needs testing on real PCs and code signing.
 - **A faster hand-off.** Let a second realtime model hear you and see the screen directly, so short tasks start the moment you stop talking.
 
 ## Contributing

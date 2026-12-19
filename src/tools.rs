@@ -32,16 +32,20 @@ pub const STOP_TASK: &str = "stop_task";
 pub const IGNORE: &str = "ignore";
 pub const PAUSE_LISTENING: &str = "pause_listening";
 
-pub const ACT_DESCRIPTION: &str = "Operate the Mac, or draw on the screen to show the user something. Write one command per line. Each command runs the moment its line is written, in order; if one fails, the rest are skipped.
+/// The act tool's help, in each system's words: the computer, a key, more
+/// shortcuts and an app, each padded to keep the columns.
+macro_rules! act_description {
+    ($computer:literal, $key:literal, $shortcuts:literal, $app:literal) => {
+        concat!("Operate the ", $computer, ", or draw on the screen to show the user something. Write one command per line. Each command runs the moment its line is written, in order; if one fails, the rest are skipped.
 c 17         click element 17 from the controls list (dc 17 double-click, rc 17 right-click)
 c \"Save\"     click by visible name, for something with no id
 c 420,615    click a position on the latest frame (x, y from 0 to 1000), only when it is in neither
 t Video Ideas    type into the focused field (quote the text if it contains ;)
-k cmd+t      press a key or shortcut: return, escape, tab, down, cmd+shift+n
+k ", $key, "press a key or shortcut: return, escape, tab, down, ", $shortcuts, "
 s down 5 @ 17    scroll at an element or x,y (default: the middle of the screen)
 d 17 -> 420,615  drag
 w 1.5        wait, for something to load
-o Safari     open or switch to an app
+o ", $app, "open or switch to an app
 u https://example.com    open a link
 Drawing, to show the user something (never clicks; stays until cleared). A target is an id, \"name\", x,y or a box x1,y1,x2,y2. After it come style words: a color (yellow, blue, red, green, orange, purple, pink, white or #RRGGBB), thin or thick, filled, size N; then `: ` and a note or text:
 box 17 : Export is here      outline a target, with a note
@@ -55,7 +59,14 @@ path 300,200,700,600 red : M10 80 C 30 10 70 10 90 80    any picture as SVG path
 draw 100,100 140,160 200,90  freehand line through points on the frame
 p 17         move your pointer to a target, without clicking
 clear        erase all drawings
-Prefix ! on anything that sends, posts, submits, purchases or deletes, e.g. !k return or !c 42.";
+Prefix ! on anything that sends, posts, submits, purchases or deletes, e.g. !k return or !c 42.")
+    };
+}
+
+#[cfg(target_os = "macos")]
+pub const ACT_DESCRIPTION: &str = act_description!("Mac", "cmd+t      ", "cmd+shift+n", "Safari     ");
+#[cfg(windows)]
+pub const ACT_DESCRIPTION: &str = act_description!("Windows PC", "ctrl+t     ", "ctrl+shift+n, win", "Edge       ");
 
 pub fn specs() -> Vec<ToolSpec> {
     vec![
