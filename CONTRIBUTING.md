@@ -85,7 +85,25 @@ site/            the project's web page (Next.js, exported as static files)
 
 ## Releases
 
-`scripts/release-macos.sh` builds a disk image signed with a Developer ID Application identity and the hardened runtime. Given `PARACHUTE_NOTARY_PROFILE`, the name of a profile saved with `xcrun notarytool store-credentials`, it also notarizes the image, staples the ticket and checks it with Gatekeeper.
+Bump `CFBundleShortVersionString` in `packaging/Info.plist`, then push a matching tag:
+
+```sh
+git tag v0.2.0 && git push origin v0.2.0
+```
+
+The Release workflow builds the disk image on macOS and attaches it to a GitHub release. Running the workflow by hand only builds the image, as an artifact.
+
+Without signing secrets, the image is signed ad hoc: macOS asks to open it anyway the first time, and asks for permissions again with each version. To sign with a Developer ID and notarize, set these repository secrets:
+
+| Secret | What it is |
+|---|---|
+| `MACOS_CERTIFICATE` | The Developer ID Application certificate and its private key, exported from Keychain Access as a .p12 and base64-encoded (`base64 -i Certificates.p12 \| pbcopy`) |
+| `MACOS_CERTIFICATE_PASSWORD` | The password chosen when exporting the .p12 |
+| `APPLE_ID` | The Apple Account of the developer team |
+| `APPLE_TEAM_ID` | The team's ten-character ID |
+| `APPLE_APP_PASSWORD` | An app-specific password for that account, made at account.apple.com |
+
+`scripts/release-macos.sh` does the same on your own Mac with the identity in your keychain; given `PARACHUTE_NOTARY_PROFILE`, the name of a profile saved with `xcrun notarytool store-credentials`, it also notarizes the image, staples the ticket and checks it with Gatekeeper.
 
 ## License
 
