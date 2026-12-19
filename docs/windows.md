@@ -180,10 +180,11 @@ $env:RUST_LOG = 'parachute=debug'
 & "$env:LOCALAPPDATA\Programs\Parachute\parachute.exe" 2>&1 | ForEach-Object { "$_" }
 ```
 
-Started from the Start menu, it writes `parachute.log` instead. This finds it:
+Started from the Start menu, it writes its log to
+`%LOCALAPPDATA%\Parachute\Logs\parachute.log`:
 
 ```powershell
-Get-ChildItem $env:LOCALAPPDATA, $env:APPDATA, $env:USERPROFILE -Recurse -Depth 4 -Filter parachute.log -ErrorAction SilentlyContinue
+notepad "$env:LOCALAPPDATA\Parachute\Logs\parachute.log"
 ```
 
 `parachute.exe doctor` (above) is the quickest report to send with a bug.
