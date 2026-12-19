@@ -38,6 +38,8 @@ pub enum Up {
     Context(String),
     /// What the worker has to say about the task it was given.
     Report(Report),
+    /// A request for the backend model GPT-Live delegates to, sent as is.
+    Backend(Value),
 }
 
 /// A worker report, as a message for a voice model to pass on.
@@ -67,6 +69,10 @@ pub enum Down {
     Heard(String),
     Said(String),
     TurnComplete,
+    /// GPT-Live handed a request to its backend model, which has started on it.
+    Delegated,
+    /// An event from that backend model's response.
+    Backend(Value),
 }
 
 pub struct SessionConfig {
@@ -80,6 +86,29 @@ pub struct SessionConfig {
     pub speak_replies: bool,
     /// The screen as live video, for a model that takes it.
     pub video: Option<Video>,
+    /// GPT-Live's delegation settings for a backend Responses model it runs
+    /// itself; `None` delegates to Parachute's own worker instead.
+    pub backend: Option<Value>,
+}
+
+/// Who carries out a task GPT-Live delegates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Delegation {
+    /// Parachute's own worker, on its own connection to the Responses API.
+    #[default]
+    Client,
+    /// The same worker model, run by GPT-Live as its backend.
+    Responses,
+}
+
+impl Delegation {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_lowercase().as_str() {
+            "client" => Some(Self::Client),
+            "responses" => Some(Self::Responses),
+            _ => None,
+        }
+    }
 }
 
 pub struct FramePolicy {
@@ -147,6 +176,14 @@ fn ws_text(value: &Value) -> tokio_tungstenite::tungstenite::Message {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn delegation_is_named_client_or_responses_in_any_case() {
+        assert_eq!(Delegation::from_name("Responses"), Some(Delegation::Responses));
+        assert_eq!(Delegation::from_name(" client "), Some(Delegation::Client));
+        assert_eq!(Delegation::from_name("server"), None);
+        assert_eq!(Delegation::default(), Delegation::Client);
+    }
+
     use super::*;
 
     #[test]

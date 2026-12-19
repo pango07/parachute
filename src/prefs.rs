@@ -59,6 +59,8 @@ pub const INSTRUCTIONS: &str = "customInstructions";
 /// Frames a second of screen video for a model that takes video, or `off`.
 pub const VIDEO_FPS: &str = "videoFps";
 pub const DEFAULT_VIDEO_FPS: u32 = 10;
+/// Who carries out what GPT-Live delegates: `client` or `responses`.
+pub const DELEGATION: &str = "delegation";
 
 /// Screen video frames a second, from `value`; `None` when video is off.
 pub fn video_fps(value: Option<&str>) -> Option<u32> {

@@ -102,6 +102,8 @@ struct State {
     in_turn: bool,
     pending: Option<Pending>,
     delegation: Option<String>,
+    /// GPT-Live delegates to a backend model it runs, not to Parachute's worker.
+    backend: bool,
 }
 
 impl State {
@@ -205,7 +207,11 @@ impl State {
 /// instead, and the session may go on standby.
 fn session(config: &SessionConfig, model: &str, webrtc: bool) -> Value {
     let mut audio = json!({"output": {"voice": config.voice.as_deref().unwrap_or(super::openai::DEFAULT_VOICE)}});
-    let mut session = json!({"model": model, "instructions": config.instructions, "delegation": {"type": "client"}});
+    let delegation = match &config.backend {
+        Some(backend) => json!({"type": "responses", "responses": backend}),
+        None => json!({"type": "client"}),
+    };
+    let mut session = json!({"model": model, "instructions": config.instructions, "delegation": delegation});
     if webrtc {
         session["wake_policy"] = json!({"type": "speech"});
         session["idle_timeout_s"] = json!(IDLE_TIMEOUT_S);
@@ -233,7 +239,7 @@ pub async fn run(key: String, mut config: SessionConfig, mut up: Receiver<Up>, d
     });
     let (reserved_tx, mut reserved_rx) = mpsc::channel::<anyhow::Result<rtc::Reservation>>(1);
 
-    let mut state = State::default();
+    let mut state = State { backend: config.backend.is_some(), ..State::default() };
     loop {
         let mut outgoing = Vec::new();
         let mut events = Vec::new();
@@ -384,15 +390,27 @@ async fn sleep_until(deadline: Option<Instant>) {
 fn encode(up: Up, state: &mut State, out: &mut Vec<Outgoing>) {
     match up {
         Up::Audio(samples) => out.push(Outgoing::Audio(samples)),
-        // There is no text turn: a typed request is a trusted instruction to
-        // handle it as if spoken, and joins the conversation a delegation carries.
+        // There is no text turn, so a typed request goes as context. Not as an
+        // instruction: those stand for the rest of the session, and GPT-Live
+        // goes on acting on every request ever typed.
         Up::Text(text) => {
             state.finish_reply();
             state.lines.push((Who::User, text.clone()));
-            let instruction = format!("The user typed this instead of saying it. Handle it exactly as if they had said it: \"{text}\"");
-            out.push(Outgoing::Event(state.append("session.instructions.append", None, &instruction)));
+            let typed = format!("The user just typed this instead of saying it. Handle it now, exactly as if they had said it: \"{text}\"");
+            out.push(Outgoing::Event(state.append("session.thinking.append", None, &typed)));
         }
         Up::Note(text) => out.push(Outgoing::Event(state.append("session.instructions.append", None, &text))),
+        Up::Backend(event) => out.push(Outgoing::Event(event)),
+        // The backend model's own reply is what GPT-Live passes on, so only
+        // progress and a failure the backend never saw are worth adding.
+        Up::Report(report) if state.backend => {
+            let (kind, content) = match report {
+                Report::Progress(text) => ("session.thinking.append", format!("Progress on the task: {text}")),
+                Report::Failed(error) => ("session.instructions.append", format!("The task failed: {error}. Tell the user briefly.")),
+                Report::Finished(_) | Report::NeedsUser(_) => return,
+            };
+            out.push(Outgoing::Event(state.append(kind, None, &content)));
+        }
         Up::Report(report) => {
             let delegation = state.delegation.clone();
             let (kind, content) = match report {
@@ -456,7 +474,14 @@ fn handle(item: Incoming, state: &mut State, now: Instant) -> anyhow::Result<Vec
         "session.delegation.created" => {
             let id = s("/delegation/id");
             let offset_ms = v["offset_ms"].as_u64().unwrap_or(0);
-            if s("/delegation/target") != "client" {
+            let target = s("/delegation/target");
+            tracing::info!(%id, %target, "delegation created");
+            if state.backend && target == "responses" {
+                events.extend(state.finish_utterance());
+                state.finish_reply();
+                state.delegated_upto = state.lines.len();
+                events.push(Down::Delegated);
+            } else if target != "client" {
                 tracing::warn!(%id, target = %s("/delegation/target"), "delegation not meant for this client");
             } else {
                 state.pending = Some(Pending { id, offset_ms, deadline: now + TRANSCRIPT_WAIT });
@@ -464,6 +489,12 @@ fn handle(item: Incoming, state: &mut State, now: Instant) -> anyhow::Result<Vec
                     events.extend(state.delegate());
                 }
             }
+        }
+        "response.event" => events.push(Down::Backend(v["event"].clone())),
+        // An error from a request to the backend can only reach it this way.
+        "error" if state.backend => {
+            tracing::warn!(error = %v["error"], "GPT-Live error");
+            events.push(Down::Backend(v.clone()));
         }
         "session.paused" => tracing::info!("GPT-Live on standby"),
         "session.resumed" => tracing::info!("GPT-Live awake"),
@@ -690,7 +721,7 @@ mod tests {
         let mut out = Vec::new();
         encode(Up::Text("Rename it to Q3.".into()), &mut state, &mut out);
         let [Outgoing::Event(event)] = &out[..] else { panic!() };
-        assert_eq!(event["type"], "session.instructions.append");
+        assert_eq!(event["type"], "session.thinking.append");
         assert!(event["content"].as_str().unwrap().contains("\"Rename it to Q3.\""));
         let events = delegation(&mut state, "d1", 0, Instant::now());
         assert_eq!(task_of(&events).1["task"], "Rename it to Q3.");
@@ -839,6 +870,7 @@ mod tests {
             quiet_tools: &[],
             speak_replies: true,
             video: None,
+            backend: None,
         };
         let socket = session(&config, DEFAULT_MODEL, false);
         assert_eq!(socket["delegation"], json!({"type": "client"}));
@@ -850,5 +882,61 @@ mod tests {
         assert_eq!(webrtc["wake_policy"], json!({"type": "speech"}));
         assert_eq!(webrtc["idle_timeout_s"], IDLE_TIMEOUT_S);
         assert!(webrtc["audio"].get("format").is_none());
+
+        let backend = json!({"model": "gpt-6.1-terra", "tools": []});
+        let delegated = session(&SessionConfig { backend: Some(backend.clone()), ..config }, DEFAULT_MODEL, false);
+        assert_eq!(delegated["delegation"], json!({"type": "responses", "responses": backend}));
+    }
+
+    fn backend_state() -> State {
+        State { backend: true, ..State::default() }
+    }
+
+    #[test]
+    fn a_backend_delegation_starts_at_once_and_its_events_pass_through() {
+        let mut state = backend_state();
+        let now = Instant::now();
+        heard(&mut state, "Open Calculator", 500, now);
+        let created = json!({"type": "session.delegation.created", "offset_ms": 900, "delegation": {"id": "d1", "target": "responses"}});
+        let events = handle(Incoming::Event(created), &mut state, now).unwrap();
+        assert!(matches!(&events[..], [Down::Heard(text), Down::Delegated] if text == "Open Calculator"), "{events:?}");
+        assert!(state.pending.is_none(), "nothing waits for a transcript");
+
+        let nested = json!({"type": "response.output_item.added", "item": {"type": "function_call"}});
+        let events = handle(Incoming::Event(json!({"type": "response.event", "delegation_id": "d1", "event": nested})), &mut state, now).unwrap();
+        assert!(matches!(&events[..], [Down::Backend(event)] if *event == nested));
+
+        let error = json!({"type": "error", "error": {"code": "invalid_request_error"}});
+        let events = handle(Incoming::Event(error.clone()), &mut state, now).unwrap();
+        assert!(matches!(&events[..], [Down::Backend(event)] if *event == error));
+    }
+
+    #[test]
+    fn without_a_backend_errors_are_only_logged_and_client_delegations_wait() {
+        let mut state = State::default();
+        let now = Instant::now();
+        let error = json!({"type": "error", "error": {"code": "x"}});
+        assert!(handle(Incoming::Event(error), &mut state, now).unwrap().is_empty());
+        let created = json!({"type": "session.delegation.created", "offset_ms": 900, "delegation": {"id": "d1", "target": "responses"}});
+        assert!(handle(Incoming::Event(created), &mut state, now).unwrap().is_empty(), "not meant for this client");
+    }
+
+    #[test]
+    fn with_a_backend_its_reply_is_what_gpt_live_passes_on() {
+        let mut state = backend_state();
+        let mut out = Vec::new();
+        encode(Up::Report(Report::Finished("Done.".into())), &mut state, &mut out);
+        encode(Up::Report(Report::NeedsUser("Which one?".into())), &mut state, &mut out);
+        assert!(out.is_empty(), "the backend's own reply says this");
+
+        encode(Up::Report(Report::Progress("Two left.".into())), &mut state, &mut out);
+        encode(Up::Report(Report::Failed("no window".into())), &mut state, &mut out);
+        let request = json!({"type": "response.create"});
+        encode(Up::Backend(request.clone()), &mut state, &mut out);
+        let [Outgoing::Event(progress), Outgoing::Event(failed), Outgoing::Event(sent)] = &out[..] else { panic!() };
+        assert_eq!((progress["type"].as_str(), progress["delegation_id"].is_null()), (Some("session.thinking.append"), true));
+        assert_eq!(failed["type"], "session.instructions.append");
+        assert!(failed["content"].as_str().unwrap().contains("no window"));
+        assert_eq!(*sent, request);
     }
 }
