@@ -1,6 +1,14 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
-const post = (message) => window.webkit?.messageHandlers?.parachute?.postMessage(JSON.stringify(message));
+// The app's end of the bridge: WebKit's message handler on macOS, WebView2's
+// on Windows. Both take a JSON string; the app answers through `receive`.
+const bridge = window.webkit?.messageHandlers?.parachute ?? window.chrome?.webview;
+const post = (message) => bridge?.postMessage(JSON.stringify(message));
+const onWindows = Boolean(bridge) && bridge === window.chrome?.webview;
+// The shortcut that pauses listening, as each system writes it.
+const pauseShortcut = onWindows ? "Ctrl+Shift+Space" : "⌃⇧Space";
+// On Windows, words written for the Mac give way to their `data-windows` version.
+if (onWindows) for (const el of document.querySelectorAll("[data-windows]")) el.innerHTML = el.dataset.windows;
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 // The web view's own menu offers Reload, which would wipe the page's state.

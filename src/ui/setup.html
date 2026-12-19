@@ -147,7 +147,7 @@
     <div class="steps">
       <section class="step" data-step="welcome">
         <h1>Meet Parachute</h1>
-        <p class="lede">Tell it what you need, out loud or in writing, and it does it on your Mac. It clicks, types and reads the app in front of you.</p>
+        <p class="lede" data-windows="Tell it what you need, out loud or in writing, and it does it on your PC. It clicks, types and reads the app in front of you.">Tell it what you need, out loud or in writing, and it does it on your Mac. It clicks, types and reads the app in front of you.</p>
         <ul class="points">
           <li>
             <span class="icon"><svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><rect x="5.6" y="1.5" width="4.8" height="8.4" rx="2.4" fill="currentColor"/><path d="M3.4 7.6a4.6 4.6 0 0 0 9.2 0M8 12.2v2.3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span>
@@ -166,7 +166,7 @@
 
       <section class="step" data-step="keys">
         <h1>Add your OpenAI key</h1>
-        <p class="lede">Parachute talks to OpenAI directly, with your own key. It's kept in your Mac's Keychain.</p>
+        <p class="lede" data-windows="Parachute talks to OpenAI directly, with your own key. It's kept in Windows Credential Manager.">Parachute talks to OpenAI directly, with your own key. It's kept in your Mac's Keychain.</p>
         <div class="key" data-provider="openai">
           <header><h2>OpenAI</h2><span class="tag">Required</span><a data-url="https://platform.openai.com/api-keys">Get a key</a></header>
           <p>Runs the voice conversation and carries out tasks.</p>
@@ -176,8 +176,8 @@
       </section>
 
       <section class="step" data-step="permissions">
-        <h1>Let Parachute see and use your Mac</h1>
-        <p class="lede">macOS asks once for each. Parachute only looks at your screen while it's running, and sends what it sees to OpenAI.</p>
+        <h1 data-windows="Let Parachute see and use your PC">Let Parachute see and use your Mac</h1>
+        <p class="lede" data-windows="Windows may ask once for each. Parachute only looks at your screen while it's running, and sends what it sees to OpenAI.">macOS asks once for each. Parachute only looks at your screen while it's running, and sends what it sees to OpenAI.</p>
         <div class="perms">
           <div class="perm" data-perm="screen">
             <span class="icon"><svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="2.5" width="13" height="9" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 14h5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg></span>
@@ -210,8 +210,8 @@
         <h1>General</h1>
         <p class="lede">Parachute lives in the notch at the top of your screen.</p>
         <ul class="keys">
-          <li><span><kbd>⌃</kbd><kbd>Space</kbd></span><span>Open the chat and type a request</span></li>
-          <li><span><kbd>⌃</kbd><kbd>⇧</kbd><kbd>Space</kbd></span><span>Pause or resume listening</span></li>
+          <li><span data-windows="<kbd>Ctrl</kbd><kbd>Space</kbd>"><kbd>⌃</kbd><kbd>Space</kbd></span><span>Open the chat and type a request</span></li>
+          <li><span data-windows="<kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>Space</kbd>"><kbd>⌃</kbd><kbd>⇧</kbd><kbd>Space</kbd></span><span>Pause or resume listening</span></li>
           <li><span><kbd>esc</kbd><kbd>esc</kbd></span><span>Stop the task in progress</span></li>
           <li><span><kbd>Move the mouse</kbd></span><span>Take over; Parachute waits for you</span></li>
         </ul>
@@ -283,7 +283,7 @@
         <h1>You're all set</h1>
         <p class="lede">Parachute lives in the notch at the top of your screen. Point at it to see the conversation.</p>
         <ul class="keys">
-          <li><span><kbd>⌃</kbd><kbd>Space</kbd></span><span>Open the chat and type a request</span></li>
+          <li><span data-windows="<kbd>Ctrl</kbd><kbd>Space</kbd>"><kbd>⌃</kbd><kbd>Space</kbd></span><span>Open the chat and type a request</span></li>
           <li><span><kbd>esc</kbd><kbd>esc</kbd></span><span>Stop the task in progress</span></li>
           <li><span><kbd>Move the mouse</kbd></span><span>Take over; Parachute waits for you</span></li>
         </ul>
@@ -307,7 +307,7 @@
     <canvas id="plume"></canvas>
     <div class="glow"></div>
     <img src="{{ICON}}" alt="">
-    <div class="word">Parachute<small id="caption">Your Mac, on autopilot</small></div>
+    <div class="word">Parachute<small id="caption" data-windows="Your PC, on autopilot">Your Mac, on autopilot</small></div>
   </aside>
 
 <script>
@@ -315,7 +315,7 @@
 
 const STEPS = ["welcome", "keys", "permissions", "ready"];
 const CAPTIONS = {
-  welcome: "Your Mac, on autopilot",
+  welcome: onWindows ? "Your PC, on autopilot" : "Your Mac, on autopilot",
   keys: "Your key",
   permissions: "Sees and uses only what you allow",
   ready: "Ready when you are",
@@ -377,7 +377,7 @@ function renderKeys() {
     tag.textContent = k.required ? "Required" : "Optional";
     tag.classList.toggle("required", k.required);
     const input = card.querySelector("input");
-    input.placeholder = k.saved ? "Saved in Keychain. Paste a new key to replace it." : "Paste your key";
+    input.placeholder = k.saved ? `Saved in ${onWindows ? "Credential Manager" : "Keychain"}. Paste a new key to replace it.` : "Paste your key";
     const button = card.querySelector("button");
     const testing = state.testing === card.dataset.provider;
     button.disabled = testing || (!input.value.trim() && !k.saved);
@@ -575,7 +575,7 @@ const handlers = {
     if (m.ok) {
       state.keys[m.provider].saved = true;
       document.querySelector(`.key[data-provider="${m.provider}"] input`).value = "";
-      result(m.provider, "ok", m.saved ? "Key works. Saved in your Keychain." : "Key works.");
+      result(m.provider, "ok", m.saved ? `Key works. Saved in ${onWindows ? "Credential Manager" : "your Keychain"}.` : "Key works.");
     } else {
       result(m.provider, "bad", m.error);
     }

@@ -3,31 +3,34 @@
 //! line of what is happening while it works or speaks, and opens into the
 //! conversation on hover, click or Control-Space.
 //!
-//! It is a web page in a borderless, non-activating panel, so using it leaves
-//! the app the agent works in at the front. The page sizes itself and asks
-//! for the window to follow; the window stays anchored to the top centre.
-//! Its AppKit objects live on the main thread and `Notch` is a handle that
-//! dispatches there.
+//! It is a web page in a borderless panel that does not take the front, so
+//! using it leaves the app the agent works in at the front. The page sizes
+//! itself and asks for the window to follow; the window stays anchored to the
+//! top centre. Its window lives on the main thread and `Notch` is a handle
+//! that sends work there.
 
 use std::cell::RefCell;
 use std::time::Duration;
 
-use dispatch2::DispatchQueue;
-use objc2::rc::Retained;
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{
-    NSApplicationActivationOptions, NSAutoresizingMaskOptions, NSBackingStoreType, NSColor, NSEvent, NSPanel,
-    NSPopUpMenuWindowLevel, NSResponder, NSScreen, NSStatusBar, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
-    NSWorkspace,
-};
-use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
+use crate::app::{self, MainThread};
 use crate::web::Page;
 
-/// Screens without a notch get one drawn this wide, inside the menu bar.
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+use mac as platform;
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+use win as platform;
+
+/// Screens without a notch get one drawn this wide.
 const DRAWN_NOTCH_WIDTH: f64 = 180.0;
+/// The shape's width around the notch, while it is a compact pill.
+const PILL_EXTRA: f64 = 104.0;
 /// How often the pointer is checked against the notch, for hover.
 const HOVER_POLL: Duration = Duration::from_millis(80);
 
@@ -44,9 +47,8 @@ pub enum Action {
 }
 
 struct State {
-    panel: Retained<NSPanel>,
+    panel: platform::Panel,
     page: Page,
-    screen: CGRect,
     actions: UnboundedSender<Action>,
     hovered: bool,
 }
@@ -55,27 +57,14 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
-define_class!(
-    /// A borderless panel cannot take the keyboard unless it says it can,
-    /// and the request field needs it.
-    #[unsafe(super(NSPanel, NSWindow, NSResponder, objc2_foundation::NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "ParachuteNotchPanel"]
-    struct NotchPanel;
-
-    impl NotchPanel {
-        #[unsafe(method(canBecomeKeyWindow))]
-        fn can_become_key(&self) -> bool {
-            true
-        }
-    }
-);
-
 fn with_state(f: impl FnOnce(&mut State)) {
-    STATE.with(|s| {
-        if let Some(state) = s.borrow_mut().as_mut() {
-            f(state);
+    STATE.with(|s| match s.try_borrow_mut() {
+        Ok(mut state) => {
+            if let Some(state) = state.as_mut() {
+                f(state);
+            }
         }
+        Err(_) => tracing::warn!("the notch was busy; a change to it was dropped"),
     });
 }
 
@@ -85,17 +74,20 @@ fn received(message: &Value) {
         "ready" => return with_state(|s| s.page.opened()),
         "size" => {
             let (w, h) = (message["w"].as_f64().unwrap_or(0.0), message["h"].as_f64().unwrap_or(0.0));
-            return with_state(|s| resize(s, w, h));
+            if w < 1.0 || h < 1.0 {
+                return;
+            }
+            return with_state(|s| platform::resize(&mut s.panel, w, h));
         }
-        "release" => return release_focus(),
+        "release" => return platform::release_focus(),
+        "keyboard" => return with_state(|s| platform::take_keyboard(&mut s.panel)),
         "menu" => {
             let (x, y) = (message["x"].as_f64().unwrap_or(0.0), message["y"].as_f64().unwrap_or(0.0));
             return with_state(|s| {
-                let frame = s.panel.frame();
-                let at = CGPoint::new(frame.origin.x + x, frame.origin.y + frame.size.height - y);
+                let at = platform::page_to_screen(&s.panel, x, y);
                 // The menu tracks the mouse in a loop of its own; let this
                 // message's handler return first.
-                DispatchQueue::main().exec_async(move || crate::menu::pop_up(at));
+                app::on_main(move || crate::menu::pop_up(at));
             });
         }
         "submit" => match message["text"].as_str().map(str::trim) {
@@ -107,7 +99,7 @@ fn received(message: &Value) {
         "stop" => Action::Stop,
         "settings" => {
             let section = message["section"].as_str().unwrap_or("general").to_string();
-            return DispatchQueue::main().exec_async(move || crate::setup::open_settings(&section));
+            return app::on_main(move || crate::setup::open_settings(&section));
         }
         other => {
             tracing::warn!(kind = other, "unknown notch message");
@@ -120,7 +112,7 @@ fn received(message: &Value) {
 }
 
 fn send_action(action: Action) {
-    DispatchQueue::main().exec_async(move || {
+    app::on_main(move || {
         with_state(|s| {
             let _ = s.actions.send(action);
         })
@@ -138,104 +130,28 @@ pub fn restart_session() {
     send_action(Action::Restart);
 }
 
-fn resize(s: &State, w: f64, h: f64) {
-    if w < 1.0 || h < 1.0 {
-        return;
-    }
-    let origin = CGPoint::new(s.screen.origin.x + (s.screen.size.width - w) / 2.0, s.screen.origin.y + s.screen.size.height - h);
-    s.panel.setFrame_display(CGRect::new(origin, CGSize::new(w, h)), true);
-}
-
-/// Hands the keyboard back to the app the agent works in. A non-activating
-/// panel takes key focus without activating Parachute, so the agent's
-/// keystrokes would otherwise land in the notch.
-fn release_focus() {
-    // Taking the panel off screen for a moment is what moves key status back
-    // to the front app; activating that app again does not, as it is still
-    // active.
-    with_state(|s| {
-        if s.panel.isKeyWindow() {
-            s.panel.orderOut(None);
-            s.panel.orderFrontRegardless();
-        }
-    });
-    let workspace = NSWorkspace::sharedWorkspace();
-    if let Some(front) = workspace.frontmostApplication()
-        && front.processIdentifier() != std::process::id() as i32
-    {
-        front.activateWithOptions(NSApplicationActivationOptions::empty());
-    }
-}
-
-/// The notch's width and height in points, and whether the screen has one.
-fn notch_of(screen: &NSScreen) -> (f64, f64, bool) {
-    let top = screen.safeAreaInsets().top;
-    if top > 0.0 {
-        let (left, right) = (screen.auxiliaryTopLeftArea(), screen.auxiliaryTopRightArea());
-        return (screen.frame().size.width - left.size.width - right.size.width, top, true);
-    }
-    (DRAWN_NOTCH_WIDTH, NSStatusBar::systemStatusBar().thickness(), false)
-}
-
 /// Creates the notch on the main display. Must run on the main thread.
-pub fn install(mtm: MainThreadMarker) -> (Notch, UnboundedReceiver<Action>) {
+pub fn install(mt: MainThread) -> (Notch, UnboundedReceiver<Action>) {
     let (actions, inbox) = unbounded_channel();
-    let screens = NSScreen::screens(mtm);
-    let screen = screens.firstObject().expect("a display");
-    let (notch_width, notch_height, has_notch) = notch_of(&screen);
-    let frame = screen.frame();
-    let size = CGSize::new(notch_width + 104.0, notch_height);
-
-    let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
-    let panel: Retained<NotchPanel> = unsafe {
-        msg_send![NotchPanel::alloc(mtm), initWithContentRect: CGRect::new(CGPoint::ZERO, size), styleMask: style,
-            backing: NSBackingStoreType::Buffered, defer: false]
-    };
-    let panel = Retained::into_super(panel);
-    unsafe { panel.setReleasedWhenClosed(false) };
-    panel.setFloatingPanel(true);
-    panel.setLevel(NSPopUpMenuWindowLevel);
-    panel.setHidesOnDeactivate(false);
-    panel.setBecomesKeyOnlyIfNeeded(true);
-    panel.setOpaque(false);
-    panel.setBackgroundColor(Some(&NSColor::clearColor()));
-    panel.setHasShadow(false);
-    panel.setCollectionBehavior(
-        NSWindowCollectionBehavior::CanJoinAllSpaces
-            | NSWindowCollectionBehavior::Stationary
-            | NSWindowCollectionBehavior::FullScreenAuxiliary
-            | NSWindowCollectionBehavior::IgnoresCycle,
-    );
-
-    let mut page = Page::new(mtm, CGRect::new(CGPoint::ZERO, size), include_str!("ui/notch.html"), received);
-    page.view.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
-    panel.setContentView(Some(&page.view));
-    page.send(&json!({"t": "geometry", "notchWidth": notch_width, "notchHeight": notch_height, "hasNotch": has_notch}));
-
-    let state = State { panel, page, screen: frame, actions, hovered: false };
-    resize(&state, size.width, size.height);
-    state.panel.orderFrontRegardless();
-    STATE.with(|s| *s.borrow_mut() = Some(state));
-
-    std::thread::Builder::new()
-        .name("notch-hover".into())
-        .spawn(|| {
+    if let Some((panel, page)) = platform::create(mt) {
+        STATE.with(|s| *s.borrow_mut() = Some(State { panel, page, actions, hovered: false }));
+        let hover = std::thread::Builder::new().name("notch-hover".into()).spawn(|| {
             loop {
                 std::thread::sleep(HOVER_POLL);
-                DispatchQueue::main().exec_async(track_hover);
+                app::on_main(track_hover);
             }
-        })
-        .expect("spawn the notch hover thread");
+        });
+        if let Err(e) = hover {
+            tracing::warn!("the notch will not open on hover: {e}");
+        }
+    }
     (Notch { _private: () }, inbox)
 }
 
 /// The panel cannot see the pointer while it is not key, so it is told.
 fn track_hover() {
     with_state(|s| {
-        let p = NSEvent::mouseLocation();
-        let f = s.panel.frame();
-        let inside =
-            p.x >= f.origin.x && p.x <= f.origin.x + f.size.width && p.y >= f.origin.y && p.y <= f.origin.y + f.size.height;
+        let inside = platform::pointer_inside(&s.panel);
         if inside != s.hovered {
             s.hovered = inside;
             s.page.send(&json!({"t": "hover", "on": inside}));
@@ -246,9 +162,9 @@ fn track_hover() {
 /// Opens the notch with the cursor in its request field, or puts it away.
 /// Callable from any thread; does nothing before the notch is installed.
 pub fn summon() {
-    DispatchQueue::main().exec_async(|| {
+    app::on_main(|| {
         with_state(|s| {
-            s.panel.makeKeyAndOrderFront(None);
+            platform::summon(&mut s.panel);
             s.page.send(&json!({"t": "summon"}));
         })
     });
@@ -256,7 +172,7 @@ pub fn summon() {
 
 /// Puts the open notch away, as Settings does when it opens.
 pub fn collapse() {
-    DispatchQueue::main().exec_async(|| with_state(|s| s.page.send(&json!({"t": "collapse"}))));
+    app::on_main(|| with_state(|s| s.page.send(&json!({"t": "collapse"}))));
 }
 
 /// A handle to the notch. One made with `default()` where no notch was
@@ -268,7 +184,7 @@ pub struct Notch {
 
 impl Notch {
     fn send(&self, message: Value) {
-        DispatchQueue::main().exec_async(move || with_state(|s| s.page.send(&message)));
+        app::on_main(move || with_state(|s| s.page.send(&message)));
     }
 
     /// connecting, listening, hearing, thinking or speaking.
