@@ -77,7 +77,7 @@ impl Registry {
     pub fn render(&mut self, viewer: Viewer, g: Geometry, limit: usize, full: bool) -> String {
         let shown = self.shown.entry(viewer).or_default();
         let listed: Vec<(&Element, (i32, i32))> = self.current.iter().take(limit).map(|e| (e, grid(e.rect, g))).collect();
-        let now: HashMap<u32, (i32, i32)> = listed.iter().map(|(e, p)| (e.id, *p)).collect();
+        let mut now: HashMap<u32, (i32, i32)> = listed.iter().map(|(e, p)| (e.id, *p)).collect();
 
         let added: Vec<_> = listed.iter().filter(|(e, _)| !shown.at.contains_key(&e.id)).collect();
         let removed: Vec<u32> = {
@@ -118,6 +118,17 @@ impl Registry {
             }
             out
         };
+        if !whole {
+            // A move too small to report is not shown, so the next diff must
+            // still be measured from where the viewer last saw the control.
+            for (id, at) in now.iter_mut() {
+                if let Some(seen) = shown.at.get(id)
+                    && !moved.iter().any(|(e, _)| e.id == *id)
+                {
+                    *at = *seen;
+                }
+            }
+        }
         shown.at = now;
         shown.app = self.app.clone();
         text
@@ -375,6 +386,23 @@ mod tests {
         // Ten grid steps, counted across and down together, is not a move.
         assert_eq!(shown_then(6.0, 4.0), "Controls unchanged.");
         assert_eq!(shown_then(6.0, 5.0), "Controls changed in Safari:\n~1 11,110");
+    }
+
+    #[test]
+    fn a_slow_drift_is_reported_once_it_adds_up() {
+        let mut reg = Registry::default();
+        reg.update("Safari", row(4));
+        reg.render(Viewer::Voice, geometry(), 80, false);
+        let mut seen = Vec::new();
+        for step in 1..=3 {
+            let mut next = row(4);
+            next[0].rect.x += 6.0 * step as f64;
+            reg.update("Safari", next);
+            seen.push(reg.render(Viewer::Voice, geometry(), 80, false));
+        }
+        assert_eq!(seen[0], "Controls unchanged.");
+        assert_eq!(seen[1], "Controls changed in Safari:\n~1 17,105");
+        assert_eq!(seen[2], "Controls unchanged.", "measured from the reported 17, not the start");
     }
 
     #[test]

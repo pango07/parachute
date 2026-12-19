@@ -57,7 +57,9 @@ pub fn field_prefix(raw: &str) -> String {
 }
 
 /// Cuts a growing command text into complete commands. A command ends at a
-/// newline or a `;` outside double quotes; the last one ends with the text.
+/// newline, or at a `;` outside double quotes; the last one ends with the
+/// text. A newline ends one even inside quotes, so a stray quote cannot fold
+/// the lines after it into typed text.
 #[derive(Default)]
 pub struct Splitter {
     scanned: usize,
@@ -73,12 +75,13 @@ impl Splitter {
         for (i, b) in text.bytes().enumerate().skip(self.scanned) {
             match b {
                 b'"' => self.in_quote = !self.in_quote,
-                b'\n' | b';' if !self.in_quote => {
+                b'\n' | b';' if b == b'\n' || !self.in_quote => {
                     let cmd = text[self.start..i].trim();
                     if !cmd.is_empty() {
                         done.push(cmd.to_string());
                     }
                     self.start = i + 1;
+                    self.in_quote = false;
                 }
                 _ => {}
             }
@@ -130,7 +133,7 @@ pub fn parse(command: &str) -> anyhow::Result<(&'static str, Value)> {
             ("wait", object(json!({"seconds": seconds})))
         }
         "o" | "open" => ("open_app", object(json!({"name": unquote(rest)}))),
-        "u" | "url" => ("open_url", object(json!({"url": rest}))),
+        "u" | "url" => ("open_url", object(json!({"url": unquote(rest)}))),
         "p" | "point" => ("point", reference(rest, "")?),
         "box" | "circle" | "arrow" | "underline" | "highlight" | "note" | "draw" | "write" | "path" => {
             ("draw", drawing(verb, rest)?)
@@ -297,8 +300,8 @@ fn scroll(rest: &str) -> anyhow::Result<Map<String, Value>> {
         None => (rest, None),
     };
     let mut words = head.split_whitespace();
-    let direction = words.next().context("scroll as `s down 5`")?;
-    if !matches!(direction, "up" | "down" | "left" | "right") {
+    let direction = words.next().context("scroll as `s down 5`")?.to_lowercase();
+    if !matches!(direction.as_str(), "up" | "down" | "left" | "right") {
         bail!("scroll direction is up, down, left or right");
     }
     let mut args = object(json!({"direction": direction}));
@@ -425,9 +428,11 @@ mod tests {
     }
 
     #[test]
-    fn quoted_text_keeps_semicolons_and_newlines() {
-        let text = "t \"a; b\nc\"\nk return";
-        assert_eq!(Splitter::default().finish(text), vec!["t \"a; b\nc\"", "k return"]);
+    fn quoted_text_keeps_semicolons_but_a_newline_always_ends_a_command() {
+        let text = "t \"a; b\"\nk return";
+        assert_eq!(Splitter::default().finish(text), vec!["t \"a; b\"", "k return"]);
+        let stray = "t 5\" screen\nk return\nc 3";
+        assert_eq!(Splitter::default().finish(stray), vec!["t 5\" screen", "k return", "c 3"]);
     }
 
     #[test]
@@ -588,10 +593,17 @@ mod tests {
     }
 
     #[test]
-    fn open_unquotes_app_names_but_url_is_verbatim() {
+    fn open_and_url_unquote_their_argument() {
         assert_eq!(args("o Visual Studio Code"), json!({"name": "Visual Studio Code"}));
         assert_eq!(args("o \"Visual Studio Code\""), json!({"name": "Visual Studio Code"}));
         assert_eq!(args("u https://example.com/a?b=c;d"), json!({"url": "https://example.com/a?b=c;d"}));
+        assert_eq!(args("u \"https://example.com/a b\""), json!({"url": "https://example.com/a b"}));
+    }
+
+    #[test]
+    fn scroll_direction_ignores_case() {
+        assert_eq!(args("s Down 3"), json!({"direction": "down", "amount": 3}));
+        assert_eq!(args("s UP"), json!({"direction": "up"}));
     }
 
     #[test]

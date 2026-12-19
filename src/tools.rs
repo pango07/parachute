@@ -613,7 +613,8 @@ fn step_text(name: &str, args: &Value) -> Option<String> {
         "open_app" => format!("Opened {}", s("name")?),
         "open_url" => {
             let url = s("url")?;
-            let host = url.split("://").nth(1).unwrap_or(url).split(['/', '?', '#']).next().unwrap_or(url);
+            let authority = url.split("://").nth(1).unwrap_or(url).split(['/', '?', '#']).next().unwrap_or(url);
+            let host = authority.rsplit('@').next().unwrap_or(authority);
             format!("Opened {}", host.trim_start_matches("www."))
         }
         _ => return None,
@@ -692,6 +693,8 @@ mod tests {
             ("https://docs.rs#top", "Opened docs.rs"),
             ("https://news.ycombinator.com/item?id=1", "Opened news.ycombinator.com"),
             ("example.org/path/to/page", "Opened example.org"),
+            ("https://alice:hunter2@www.example.com/x", "Opened example.com"),
+            ("https://token@example.com", "Opened example.com"),
         ] {
             assert_eq!(step_text("open_url", &json!({"url": url})).unwrap(), shown, "{url}");
         }
@@ -807,11 +810,11 @@ mod tests {
     }
 
     #[test]
-    fn a_separator_inside_quotes_does_not_end_a_command() {
+    fn a_semicolon_inside_quotes_does_not_end_a_command() {
         let (mut s, mut rx) = stream();
-        s.feed(r#"{"commands":"t \"a;b\nc\"; k return\n"}"#);
-        assert_eq!(drain(&mut rx), ["t \"a;b\nc\"", "k return"]);
-        s.finish(&json!({"commands": "t \"a;b\nc\"; k return\n"}));
+        s.feed(r#"{"commands":"t \"a;b\"; k return\n"}"#);
+        assert_eq!(drain(&mut rx), ["t \"a;b\"", "k return"]);
+        s.finish(&json!({"commands": "t \"a;b\"; k return\n"}));
         assert!(drain(&mut rx).is_empty(), "nothing is sent twice");
     }
 

@@ -238,6 +238,7 @@ impl KeyCombo {
             .split('+')
             .map(|p| p.trim().to_lowercase())
             .filter(|p| !p.is_empty())
+            .map(|p| canonical(&p).map_or(p, str::to_string))
             .collect();
         let Some((last, mods)) = names.split_last() else {
             bail!("empty key combo");
@@ -250,17 +251,32 @@ impl KeyCombo {
         Ok(Self { modifiers, key, names })
     }
 
+    /// Whether the combo holds `name`, which must be a canonical name.
     pub fn has(&self, name: &str) -> bool {
         self.names.iter().any(|n| n == name)
     }
 }
 
+/// The one name each aliased key goes by, so rules match every spelling.
+fn canonical(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "command" | "meta" | "super" => "cmd",
+        "option" | "opt" => "alt",
+        "control" => "ctrl",
+        "enter" => "return",
+        "backspace" => "delete",
+        "esc" => "escape",
+        "del" => "forwarddelete",
+        _ => return None,
+    })
+}
+
 fn modifier(name: &str) -> Option<(CGKeyCode, CGEventFlags)> {
     Some(match name {
-        "cmd" | "command" | "meta" | "super" => (55, CGEventFlags::CGEventFlagCommand),
+        "cmd" => (55, CGEventFlags::CGEventFlagCommand),
         "shift" => (56, CGEventFlags::CGEventFlagShift),
-        "alt" | "option" | "opt" => (58, CGEventFlags::CGEventFlagAlternate),
-        "ctrl" | "control" => (59, CGEventFlags::CGEventFlagControl),
+        "alt" => (58, CGEventFlags::CGEventFlagAlternate),
+        "ctrl" => (59, CGEventFlags::CGEventFlagControl),
         _ => return None,
     })
 }
@@ -279,12 +295,12 @@ fn key_code(name: &str) -> Option<CGKeyCode> {
         return LETTERS.iter().find(|(l, _)| *l == c).map(|(_, code)| *code);
     }
     Some(match name {
-        "return" | "enter" => 36,
+        "return" => 36,
         "tab" => 48,
         "space" => 49,
-        "delete" | "backspace" => 51,
-        "escape" | "esc" => 53,
-        "forwarddelete" | "del" => 117,
+        "delete" => 51,
+        "escape" => 53,
+        "forwarddelete" => 117,
         "home" => 115,
         "end" => 119,
         "pageup" => 116,
@@ -403,6 +419,15 @@ mod tests {
         assert_eq!(combo.names, vec!["cmd", "shift", "delete"]);
         assert!(combo.has("delete") && combo.has("shift"));
         assert!(!combo.has("Cmd") && !combo.has("return"));
+    }
+
+    #[test]
+    fn aliases_are_named_canonically() {
+        let combo = KeyCombo::parse("Command+Option+Control+Backspace").unwrap();
+        assert_eq!(combo.names, vec!["cmd", "alt", "ctrl", "delete"]);
+        assert_eq!(KeyCombo::parse("meta+enter").unwrap().names, vec!["cmd", "return"]);
+        assert_eq!(KeyCombo::parse("super+esc").unwrap().names, vec!["cmd", "escape"]);
+        assert_eq!(KeyCombo::parse("opt+del").unwrap().names, vec!["alt", "forwarddelete"]);
     }
 
     #[test]

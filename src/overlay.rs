@@ -418,7 +418,9 @@ impl Color {
             "purple" => Color(0.725, 0.541, 1.0),
             "pink" => Color(1.0, 0.475, 0.776),
             "white" => Color(1.0, 1.0, 1.0),
-            h if h.len() == 7 && h.starts_with('#') => Color(hex(&h[1..3])?, hex(&h[3..5])?, hex(&h[5..7])?),
+            h if h.len() == 7 && h.starts_with('#') && h[1..].bytes().all(|b| b.is_ascii_hexdigit()) => {
+                Color(hex(&h[1..3])?, hex(&h[3..5])?, hex(&h[5..7])?)
+            }
             _ => return None,
         })
     }
@@ -937,7 +939,7 @@ mod tests {
 
     #[test]
     fn anything_else_is_not_a_color() {
-        for word in ["", "black", "#fff", "#ff00000", "ff0000", "#gg0000", "#12345z", "thick", "Export"] {
+        for word in ["", "black", "#fff", "#ff00000", "ff0000", "#gg0000", "#12345z", "#1é234", "#+f+f+f", "thick", "Export"] {
             assert_eq!(Color::parse(word), None, "{word}");
         }
     }

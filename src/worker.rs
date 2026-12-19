@@ -659,7 +659,10 @@ fn describe(error: &Value) -> String {
 }
 
 fn message(body: &str) -> String {
-    serde_json::from_str::<Value>(body).map(|v| describe(&v["error"])).unwrap_or_else(|_| body.to_string())
+    match serde_json::from_str::<Value>(body) {
+        Ok(v) if !v["error"].is_null() => describe(&v["error"]),
+        _ => body.to_string(),
+    }
 }
 
 /// The page's text, or with `find`, the passages that mention it.
@@ -678,27 +681,36 @@ async fn read(find: String) -> anyhow::Result<Value> {
 /// Passages of `text` around each mention of `find`: the whole phrase if it
 /// occurs, otherwise any of its longer words.
 fn snippets(text: &str, find: &str) -> Vec<String> {
-    let lower = text.to_lowercase();
-    // Lowercasing can change byte lengths; positions must index `text`.
-    if lower.len() != text.len() {
-        return Vec::new();
+    // Lowercasing can change byte lengths, so each byte of `lower` records
+    // where its character starts in `text`.
+    let mut lower = String::with_capacity(text.len());
+    let mut origin = Vec::with_capacity(text.len() + 1);
+    for (at, c) in text.char_indices() {
+        lower.extend(c.to_lowercase());
+        origin.resize(lower.len(), at);
     }
+    origin.push(text.len());
+
     let phrase = find.to_lowercase();
     let mut needles = vec![phrase.clone()];
     if !lower.contains(&phrase) {
         needles = phrase.split_whitespace().filter(|w| w.chars().count() >= 4).map(str::to_string).collect();
     }
-    let mut spans: Vec<(usize, usize)> = Vec::new();
-    for needle in &needles {
-        for (at, _) in lower.match_indices(needle.as_str()) {
+    let mut found: Vec<(usize, usize)> = needles
+        .iter()
+        .flat_map(|needle| lower.match_indices(needle.as_str()).map(|(at, n)| (origin[at], origin[at + n.len()])))
+        .map(|(at, end)| {
             let start = floor_char(text, at.saturating_sub(SNIPPET_RADIUS));
-            let end = floor_char(text, (at + needle.len() + SNIPPET_RADIUS).min(text.len()));
-            match spans.last_mut() {
-                Some(last) if start <= last.1 => last.1 = last.1.max(end),
-                _ => spans.push((start, end)),
-            }
+            (start, floor_char(text, (end + SNIPPET_RADIUS).min(text.len())))
+        })
+        .collect();
+    found.sort_unstable();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in found {
+        match spans.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => spans.push((start, end)),
         }
-        spans.sort_unstable();
     }
     spans.into_iter().take(SNIPPETS).map(|(s, e)| format!("…{}…", text[s..e].trim())).collect()
 }
@@ -902,12 +914,26 @@ mod tests {
     }
 
     #[test]
-    fn text_whose_lowercase_changes_length_yields_no_passages() {
-        // "İ" lowercases to two characters; positions in the lowercased text
-        // would not index the original, so nothing is returned rather than
-        // passages cut in the wrong places.
-        let text = format!("İstanbul {}needle", "a".repeat(1000));
-        assert!(snippets(&text, "needle").is_empty());
+    fn text_whose_lowercase_changes_length_is_still_searched() {
+        // "İ" lowercases to two characters, shifting every later position.
+        let text = format!("İstanbul {}needle{}", "a".repeat(1000), "b".repeat(1000));
+        assert_eq!(snippets(&text, "needle"), [format!("…{}needle{}…", "a".repeat(SNIPPET_RADIUS), "b".repeat(SNIPPET_RADIUS))]);
+        assert!(snippets("İSTANBUL", "İstanbul")[0].contains("İSTANBUL"));
+    }
+
+    #[test]
+    fn passages_of_different_words_that_overlap_are_merged() {
+        let text = format!("{}apple{}green{}apple{}", "x".repeat(1000), "y".repeat(20), "z".repeat(3000), "w".repeat(1000));
+        let found = snippets(&text, "green apple pie");
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].contains("apple") && found[0].contains("green"));
+    }
+
+    #[test]
+    fn an_error_body_without_an_error_is_shown_as_it_came() {
+        assert_eq!(message(r#"{"error": {"message": "Slow down."}}"#), "Slow down.");
+        assert_eq!(message(r#"{"detail": "gateway"}"#), r#"{"detail": "gateway"}"#);
+        assert_eq!(message("upstream timed out"), "upstream timed out");
     }
 
     #[test]

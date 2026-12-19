@@ -62,10 +62,16 @@ pub const DEFAULT_VIDEO_FPS: u32 = 10;
 
 /// Screen video frames a second, from `value`; `None` when video is off.
 pub fn video_fps(value: Option<&str>) -> Option<u32> {
-    match value.map(str::trim) {
-        Some("off") | Some("0") => None,
-        Some(n) => Some(n.parse().unwrap_or(DEFAULT_VIDEO_FPS).clamp(1, 15)),
-        None => Some(DEFAULT_VIDEO_FPS),
+    let Some(value) = value.map(str::trim) else {
+        return Some(DEFAULT_VIDEO_FPS);
+    };
+    if value.eq_ignore_ascii_case("off") {
+        return None;
+    }
+    match value.parse::<u32>() {
+        Ok(0) => None,
+        Ok(n) => Some(n.min(15)),
+        Err(_) => Some(DEFAULT_VIDEO_FPS),
     }
 }
 
@@ -107,6 +113,9 @@ mod tests {
         assert_eq!(video_fps(Some("off")), None);
         assert_eq!(video_fps(Some("0")), None);
         assert_eq!(video_fps(Some(" off ")), None);
+        assert_eq!(video_fps(Some("Off")), None);
+        assert_eq!(video_fps(Some("OFF")), None);
+        assert_eq!(video_fps(Some("00")), None);
     }
 
     #[test]

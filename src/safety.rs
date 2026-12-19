@@ -28,7 +28,11 @@ const TERMINALS: &[&str] = &["terminal", "iterm2", "ghostty", "warp", "alacritty
 
 fn mentions_commit(text: &str) -> Option<&'static str> {
     let text = text.to_lowercase();
-    COMMIT_WORDS.iter().copied().find(|w| crate::text_match::whole_word(&text, w).is_some())
+    COMMIT_WORDS
+        .iter()
+        .copied()
+        .filter(|w| crate::text_match::whole_word(&text, w).is_some())
+        .max_by_key(|w| w.len())
 }
 
 fn in_list(app: &str, list: &[&str]) -> bool {
@@ -75,16 +79,18 @@ pub fn assess(tool: &str, args: &Value, ctx: &Context) -> Verdict {
             .or_else(|| mentions_commit(str_arg("description")))
             .map(|w| format!("Clicking “{w}”")),
         "press_keys" => KeyCombo::parse(str_arg("keys")).ok().and_then(|combo| {
-            let deletes = combo.has("cmd") && (combo.has("delete") || combo.has("backspace"));
-            if deletes {
+            if combo.has("cmd") && combo.has("delete") {
                 Some("Deleting".to_string())
-            } else if combo.has("return") || combo.has("enter") {
+            } else if combo.has("return") {
                 returns_commit(ctx.front_app)
             } else {
                 None
             }
         }),
-        "type_text" if args.get("submit").and_then(Value::as_bool).unwrap_or(false) => {
+        "type_text"
+            if args.get("submit").and_then(Value::as_bool).unwrap_or(false)
+                || str_arg("text").contains('\n') =>
+        {
             returns_commit(ctx.front_app)
         }
         _ => None,
@@ -230,6 +236,31 @@ mod tests {
         for combo in ["delete", "backspace", "opt+delete", "ctrl+backspace", "cmd+d"] {
             assert_eq!(keys(combo, "Finder"), Verdict::Allow, "{combo}");
         }
+    }
+
+    #[test]
+    fn every_spelling_of_a_held_combo_is_held() {
+        for combo in ["command+delete", "meta+backspace", "super+delete", "cmd+shift+backspace"] {
+            assert_eq!(keys(combo, "Finder"), confirm("Deleting"), "{combo}");
+        }
+        for combo in ["enter", "shift+enter", "control+return"] {
+            assert_eq!(keys(combo, "Slack"), confirm("Sending in Slack"), "{combo}");
+        }
+    }
+
+    #[test]
+    fn typing_a_newline_is_held_where_return_commits() {
+        let typed = |text: &str, app: &str| assess("type_text", &json!({"text": text}), &ctx(app));
+        assert_eq!(typed("hi\nthere", "Slack"), confirm("Sending in Slack"));
+        assert_eq!(typed("rm -rf build\n", "Terminal"), confirm("Running a command in Terminal"));
+        assert_eq!(typed("line one\nline two", "Notes"), Verdict::Allow);
+    }
+
+    #[test]
+    fn the_longest_commit_word_names_the_hold() {
+        assert_eq!(click("Empty Trash"), confirm("Clicking “empty trash”"));
+        assert_eq!(click("Place order"), confirm("Clicking “place order”"));
+        assert_eq!(click("Reply All"), confirm("Clicking “reply all”"));
     }
 
     #[test]
