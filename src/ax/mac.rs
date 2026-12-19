@@ -1,6 +1,4 @@
-//! Accessibility: finding a control by its label, reading the focused element
-//! and the frontmost app. Pixels from the video feed are the primary signal;
-//! this is the precise fallback when the model knows what it wants by name.
+//! macOS accessibility, through the AX API.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::Mutex;
@@ -13,6 +11,13 @@ use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
 use core_foundation::string::{CFString, CFStringRef};
 use core_foundation::array::{CFArray, CFArrayRef};
 use core_graphics::geometry::{CGPoint, CGSize};
+
+use super::{
+    add_control, clip, describe, describe_text, new_line, push_words, rank, role_filter, tally, Attention, FrontApp, Labelled,
+    Match, Rect, Window, ACTIONABLE_ROLES, BLOCK_ROLES, BUDGET, CAPTION_DEPTH, CONTAINER_ROLES, MAX_NODES, READ_BUDGET,
+    SELECTION_LIMIT, SETTLE,
+};
+use crate::geom::Point;
 
 type AXUIElementRef = *const c_void;
 type AXError = i32;
@@ -142,12 +147,6 @@ impl Element {
     }
 }
 
-pub struct FrontApp {
-    pub pid: i32,
-    pub name: String,
-    pub bundle: String,
-}
-
 pub fn frontmost_app() -> Option<FrontApp> {
     let app = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication()?;
     let name = app.localizedName().map(|n| n.to_string()).unwrap_or_default();
@@ -173,14 +172,6 @@ fn exposed(front: &FrontApp) -> Element {
         app.set_bool("AXEnhancedUserInterface", true);
     }
     app
-}
-
-/// A window as seen at one moment.
-#[derive(Clone, Debug)]
-pub struct Window {
-    pub pid: i32,
-    pub title: String,
-    pub frame: Rect,
 }
 
 /// The frontmost app's focused window.
@@ -210,7 +201,7 @@ pub fn focused_is_secure_field() -> bool {
 }
 
 /// The chain of elements under `p`, deepest first: what a click there lands on.
-pub fn chain_at(p: CGPoint) -> Vec<String> {
+pub fn chain_at(p: Point) -> Vec<String> {
     let Some(front) = frontmost_app() else { return Vec::new() };
     let app = Element::application(front.pid);
     let mut raw: AXUIElementRef = std::ptr::null();
@@ -236,66 +227,12 @@ pub fn chain_at(p: CGPoint) -> Vec<String> {
 /// How much of the frontmost app's tree a walk reaches, by role.
 pub fn walk_stats() -> (usize, Duration, Vec<(String, usize)>) {
     let started = Instant::now();
-    let mut roles = std::collections::HashMap::<String, usize>::new();
     let nodes = walk();
-    for n in &nodes {
-        *roles.entry(n.role.clone()).or_default() += 1;
-    }
-    let mut roles: Vec<_> = roles.into_iter().collect();
-    roles.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    let roles = tally(nodes.iter().map(|n| n.role.as_str()));
     (nodes.len(), started.elapsed(), roles)
 }
 
-/// A rectangle in global display points, top-left origin.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Rect {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
-impl Rect {
-    pub fn center(&self) -> CGPoint {
-        CGPoint::new(self.x + self.width / 2.0, self.y + self.height / 2.0)
-    }
-
-    pub fn contains(&self, p: CGPoint, slack: f64) -> bool {
-        p.x >= self.x - slack
-            && p.x <= self.x + self.width + slack
-            && p.y >= self.y - slack
-            && p.y <= self.y + self.height + slack
-    }
-}
-
-pub struct Labelled {
-    pub rect: Rect,
-    pub role: String,
-    pub label: String,
-    pub in_page: bool,
-}
-
-pub struct Match {
-    pub element: Labelled,
-    pub score: i32,
-    /// Clicking it does something; otherwise it is only text.
-    pub actionable: bool,
-}
-
 const LABEL_ATTRIBUTES: &[&str] = &["AXTitle", "AXDescription", "AXValue", "AXPlaceholderValue", "AXHelp", "AXIdentifier"];
-pub const ACTIONABLE_ROLES: &[&str] = &[
-    "AXButton", "AXLink", "AXMenuItem", "AXMenuBarItem", "AXTextField", "AXTextArea", "AXCheckBox",
-    "AXRadioButton", "AXTab", "AXPopUpButton", "AXComboBox", "AXSearchField", "AXCell", "AXRow",
-    "AXDisclosureTriangle", "AXMenuButton",
-];
-const MAX_NODES: usize = 5000;
-const BUDGET: Duration = Duration::from_millis(700);
-/// How long to wait for a page that is still building its tree.
-const SETTLE: Duration = Duration::from_millis(1500);
-/// Containers too broad to be a click target, even when labelled.
-const CONTAINER_ROLES: &[&str] = &["AXWebArea", "AXScrollArea", "AXList", "AXTable", "AXOutline", "AXSplitGroup"];
-/// The largest web element, in points, still treated as one control.
-const MAX_PAGE_CONTROL: (f64, f64) = (600.0, 300.0);
 
 struct Node {
     el: Element,
@@ -376,10 +313,6 @@ fn overlaps((a, a_size): (CGPoint, CGSize), (b, b_size): (CGPoint, CGSize)) -> b
     a.x < b.x + b_size.width && b.x < a.x + a_size.width && a.y < b.y + b_size.height && b.y < a.y + a_size.height
 }
 
-const READ_BUDGET: Duration = Duration::from_millis(2500);
-/// Roles that start a new line when reading text out.
-const BLOCK_ROLES: &[&str] = &["AXHeading", "AXParagraph", "AXRow", "AXCell", "AXListItem", "AXGroup", "AXButton", "AXLink"];
-
 /// The text of the frontmost app's page (or focused window when it shows
 /// no web page), in reading order, including what is scrolled out of view:
 /// the app's title and up to `limit` characters, and whether it was cut short.
@@ -404,8 +337,8 @@ pub fn read_text(limit: usize) -> Option<(String, String, bool)> {
             continue;
         }
         let role = el.string("AXRole").unwrap_or_default();
-        if BLOCK_ROLES.contains(&role.as_str()) && !text.ends_with('\n') && !text.is_empty() {
-            text.push('\n');
+        if BLOCK_ROLES.contains(&role.as_str()) {
+            new_line(&mut text);
         }
         let own = match role.as_str() {
             "AXStaticText" => el.string("AXValue"),
@@ -413,11 +346,8 @@ pub fn read_text(limit: usize) -> Option<(String, String, bool)> {
             "AXImage" => el.string("AXDescription").map(|d| format!("[image: {d}]")),
             _ => None,
         };
-        if let Some(own) = own.map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty()) {
-            if !text.is_empty() && !text.ends_with('\n') {
-                text.push(' ');
-            }
-            text.push_str(&own);
+        if let Some(own) = own {
+            push_words(&mut text, &own);
         }
         if role != "AXStaticText" {
             let mut children = el.children("AXChildren");
@@ -461,9 +391,6 @@ fn actionable(el: &Element, role: &str) -> bool {
     }
     !CONTAINER_ROLES.contains(&role) && role != "AXWindow" && el.actions().iter().any(|a| a == "AXPress")
 }
-
-/// How deep under a control to look for the text that names it.
-const CAPTION_DEPTH: usize = 3;
 
 /// An element's own labels; for a control without one, the text inside it,
 /// which is where web and Electron apps put it.
@@ -535,10 +462,10 @@ fn control_from(el: Element, fallback: Option<&str>, in_page: bool) -> Option<La
 /// first. Text inside a control stands for that control.
 pub fn find(query: &str, role: Option<&str>) -> Vec<Match> {
     let query = query.trim().to_lowercase();
-    let role_filter = role.map(|r| r.trim().to_lowercase().trim_start_matches("ax").to_string());
+    let wanted = role_filter(role);
     let mut matches: Vec<Match> = walk()
         .into_iter()
-        .filter(|n| role_filter.as_deref().is_none_or(|f| n.role.to_lowercase().trim_start_matches("ax") == f))
+        .filter(|n| wanted(&n.role))
         .filter_map(|n| {
             let control = actionable(&n.el, &n.role);
             let names = labels(&n.el, control);
@@ -558,7 +485,7 @@ pub fn find(query: &str, role: Option<&str>) -> Vec<Match> {
             Some(Match { element, score, actionable: control })
         })
         .collect();
-    matches.sort_by_key(|m| (std::cmp::Reverse(m.actionable), std::cmp::Reverse(m.score)));
+    rank(&mut matches);
     matches
 }
 
@@ -579,21 +506,14 @@ pub fn controls() -> Vec<Labelled> {
             continue;
         }
         let Some(l) = labelled_as(&node.el, role, true, node.in_page) else { continue };
-        if l.in_page && (l.rect.width > MAX_PAGE_CONTROL.0 || l.rect.height > MAX_PAGE_CONTROL.1) {
-            continue;
-        }
-        // A tile and the button inside it often share a name; keep the outer one.
-        if out.iter().any(|o| o.label == l.label && o.rect.contains(l.rect.center(), 0.0)) {
-            continue;
-        }
-        out.push(l);
+        add_control(&mut out, l);
     }
     out
 }
 
 /// Whether the element at `p`, or one of its near ancestors, still carries
 /// `label`: a single hit-test that tells a remembered position is current.
-pub fn label_at(p: CGPoint, label: &str) -> bool {
+pub fn label_at(p: Point, label: &str) -> bool {
     let mut raw: AXUIElementRef = std::ptr::null();
     let system = Element::system_wide();
     if unsafe { AXUIElementCopyElementAtPosition(system.0, p.x as f32, p.y as f32, &mut raw) } != 0 || raw.is_null() {
@@ -613,7 +533,7 @@ pub fn label_at(p: CGPoint, label: &str) -> bool {
 
 /// The control a click at `p` lands on: the nearest element at or above the
 /// deepest one there that is a control by role or by its press action.
-pub fn control_at(p: CGPoint) -> Option<Labelled> {
+pub fn control_at(p: Point) -> Option<Labelled> {
     let mut raw: AXUIElementRef = std::ptr::null();
     let system = Element::system_wide();
     if unsafe { AXUIElementCopyElementAtPosition(system.0, p.x as f32, p.y as f32, &mut raw) } != 0 || raw.is_null() {
@@ -622,25 +542,12 @@ pub fn control_at(p: CGPoint) -> Option<Labelled> {
     control_from(Element(raw), None, false)
 }
 
-/// Where the user's attention probably is when they speak: what is under the
-/// pointer, which element has the keyboard, and any selected text. Each is a
-/// short description, with the role first.
-pub struct Attention {
-    pub pointer: CGPoint,
-    pub under_pointer: Option<String>,
-    pub focused: Option<String>,
-    pub selection: Option<String>,
-}
-
-const SELECTION_LIMIT: usize = 400;
-
 pub fn attention() -> Option<Attention> {
     let pointer = core_graphics::event::CGEvent::new(
         core_graphics::event_source::CGEventSource::new(core_graphics::event_source::CGEventSourceStateID::HIDSystemState).ok()?,
     )
     .ok()?
     .location();
-    let describe = |role: &str, label: &str| format!("{} \"{}\"", crate::elements::short_role(role), label.trim());
     let under_pointer = control_at(pointer).map(|c| describe(&c.role, &c.label)).or_else(|| {
         let mut raw: AXUIElementRef = std::ptr::null();
         let system = Element::system_wide();
@@ -651,7 +558,7 @@ pub fn attention() -> Option<Attention> {
         let e = Element(raw);
         let role = e.string("AXRole").unwrap_or_default();
         let label = labels(&e, false).into_iter().next()?;
-        Some(format!("{} \"{}\"", role.trim_start_matches("AX").to_lowercase(), clip(&label, 120)))
+        Some(describe_text(&role, &label))
     });
     let front = frontmost_app()?;
     let focused = exposed(&front).element("AXFocusedUIElement");
@@ -668,9 +575,9 @@ pub fn attention() -> Option<Attention> {
     Some(Attention { pointer, under_pointer, focused, selection })
 }
 
-fn clip(s: &str, limit: usize) -> String {
-    match s.char_indices().nth(limit) {
-        Some((at, _)) => format!("{}…", &s[..at]),
-        None => s.to_string(),
-    }
+/// Opens the app named `name` and brings it forward; the name it was opened by.
+pub fn open_app(name: &str) -> anyhow::Result<String> {
+    let out = std::process::Command::new("/usr/bin/open").args(["-a", name]).output()?;
+    anyhow::ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr).trim());
+    Ok(name.to_string())
 }
