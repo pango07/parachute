@@ -21,7 +21,7 @@ use objc2_quartz_core::{
     kCALineJoinRound,
 };
 
-pub use objc2::MainThreadMarker as MainThread;
+use crate::app::MainThread;
 
 use super::{
     AGENT_POINTER, CLOSE_SIZE, CURSOR_SIZE, Color, DEFAULT_TEXT_SIZE, DRAWN, Drawing, Hand, Mark, NOTE_FONT, NOTE_PAD, NOTE_WIDTH,

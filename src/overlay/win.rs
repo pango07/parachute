@@ -8,12 +8,11 @@
 //! Coordinates are physical pixels of the virtual screen; sizes from the
 //! macOS look, in points, are scaled by the DPI of the display they are on.
 
+use crate::app::MainThread;
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::sync::{Mutex, OnceLock};
-use std::thread::ThreadId;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
@@ -40,10 +39,10 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, GetThreadDpiAwarenessContext, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_EXSTYLE, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW,
-    HWND_TOPMOST, IDC_HAND, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, PostMessageW, RegisterClassExW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWL_EXSTYLE, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW,
+    HWND_TOPMOST, IDC_HAND, KillTimer, LoadCursorW, MA_NOACTIVATE, PostMessageW, RegisterClassExW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
     SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetTimer, SetWindowDisplayAffinity,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, USER_TIMER_MINIMUM, UpdateLayeredWindowIndirect,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, USER_TIMER_MINIMUM, UpdateLayeredWindowIndirect,
     WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -57,21 +56,6 @@ use super::{
 use crate::ax::{Rect, Window};
 use crate::geom::Point;
 use crate::svg::P;
-
-/// Proof of being on the UI thread, which owns the overlay window and runs
-/// the message loop. As AppKit's main thread is the one the process started
-/// on, it is the first thread to ask; the token cannot leave it.
-#[derive(Clone, Copy, Debug)]
-pub struct MainThread(PhantomData<*const ()>);
-
-static UI_THREAD: OnceLock<ThreadId> = OnceLock::new();
-
-impl MainThread {
-    pub fn new() -> Option<MainThread> {
-        let here = std::thread::current().id();
-        (*UI_THREAD.get_or_init(|| here) == here).then_some(MainThread(PhantomData))
-    }
-}
 
 const NAVY: Color = Color(0.114, 0.129, 0.188);
 const WHITE: Color = Color(1.0, 1.0, 1.0);
@@ -142,21 +126,8 @@ pub fn install(_mtm: MainThread) -> Overlay {
 }
 
 /// Runs the message loop for every window on this thread until the app quits.
-pub fn run_app(_mtm: MainThread) -> ! {
-    let mut msg = MSG::default();
-    loop {
-        match unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 {
-            0 => std::process::exit(0),
-            -1 => {
-                tracing::error!("the message loop failed: {}", windows::core::Error::from_thread());
-                std::process::exit(1)
-            }
-            _ => unsafe {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            },
-        }
-    }
+pub fn run_app(mtm: MainThread) -> ! {
+    crate::app::run_loop(mtm)
 }
 
 fn create() -> anyhow::Result<State> {

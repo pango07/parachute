@@ -61,10 +61,6 @@ const SHELL_CLASSES: &[&str] = &["Progman", "WorkerW", "Shell_TrayWnd", "Shell_S
 /// The frame Store apps are shown in; the app itself is a child window.
 const STORE_FRAME_CLASS: &str = "ApplicationFrameWindow";
 
-pub fn is_trusted(_prompt: bool) -> bool {
-    // UI Automation needs no permission on Windows.
-    true
-}
 
 /// UI Automation control types: their name, and the role each stands for in
 /// the crate's macOS vocabulary.
@@ -619,8 +615,7 @@ pub fn frontmost_app() -> Option<FrontApp> {
     let pid = app_pid(hwnd);
     let exe = process_path(pid);
     let name = exe.as_deref().map(app_name).filter(|n| !n.is_empty()).unwrap_or_else(|| window_title(hwnd));
-    let bundle = exe.as_deref().and_then(Path::file_name).map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-    Some(FrontApp { pid: pid as i32, name, bundle })
+    Some(FrontApp { pid: pid as i32, name })
 }
 
 /// The foreground window; none when the desktop or taskbar has the foreground.

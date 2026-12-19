@@ -285,6 +285,24 @@ pub fn data_dir() -> PathBuf {
     local_data()
 }
 
+/// Opens a URL, a settings page or a file with the app the shell picks for it.
+pub fn open(target: &str) -> anyhow::Result<()> {
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{HSTRING, PCWSTR, w};
+    // The shell may hand a URL to a COM handler; this balances its own
+    // initialization and leaves a thread that already has one alone.
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    let result = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(target), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    if com.is_ok() {
+        unsafe { CoUninitialize() };
+    }
+    // ShellExecuteW reports failure as a value of 32 or less.
+    anyhow::ensure!(result.0 as usize > 32, "could not open {target} (error {})", result.0 as usize);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -216,7 +216,7 @@ pub fn task(
         let executor = crate::input::Executor::new(control, overlay.clone(), crate::input::Speed::Fast);
         let toolbox = std::sync::Arc::new(crate::tools::Toolbox::new(executor, screen.clone(), Locator::new(screen.clone()), overlay, Default::default()));
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let instructions = crate::session::with_instructions(include_str!("worker.md"), crate::prefs::text(crate::prefs::INSTRUCTIONS).as_deref());
+        let instructions = crate::session::with_instructions(&crate::session::worker_prompt(), crate::prefs::text(crate::prefs::INSTRUCTIONS).as_deref());
         let setup = crate::worker::Setup { key, model, effort, tier, instructions };
         let worker = Worker::new(setup, None, toolbox, screen, tx);
         let started = Instant::now();

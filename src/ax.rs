@@ -24,7 +24,8 @@ pub use win::*;
 pub struct FrontApp {
     pub pid: i32,
     pub name: String,
-    /// The bundle identifier on macOS; the executable's file name on Windows.
+    /// The bundle identifier.
+    #[cfg(target_os = "macos")]
     pub bundle: String,
 }
 

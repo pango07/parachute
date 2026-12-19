@@ -37,8 +37,6 @@ use std::io::IsTerminal;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
-#[cfg(target_os = "macos")]
-use core_graphics::event::CGEventFlags;
 
 use crate::app::MainThread;
 use crate::control::Control;
@@ -140,7 +138,7 @@ impl Overrides {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Save the OpenAI API key to the login Keychain.
+    /// Save the OpenAI API key to the Keychain (macOS) or Credential Manager (Windows).
     Auth,
     /// Check permissions, screen capture, microphone and the overlay.
     Doctor,
@@ -311,10 +309,11 @@ fn start(cli: Cli, overlay: overlay::Overlay, mtm: MainThread) -> anyhow::Result
     overlay.route_status(move |text| status.activity(text.as_deref()));
     let control = Arc::new(Control::new());
     takeover::spawn(control.clone());
-    let (control_space, control_shift_space) = shortcut_modifiers();
+    // Control-Space opens the chat; Control-Shift-Space pauses listening.
+    use takeover::Modifiers;
     takeover::spawn_shortcuts(vec![
-        (control_space, Box::new(notch::summon)),
-        (control_shift_space, Box::new(notch::toggle_listening)),
+        (Modifiers::CTRL, Box::new(notch::summon) as Box<dyn Fn() + Send>),
+        (Modifiers::CTRL | Modifiers::SHIFT, Box::new(notch::toggle_listening)),
     ]);
 
     let overrides = cli.overrides;
@@ -343,14 +342,3 @@ fn start(cli: Cli, overlay: overlay::Overlay, mtm: MainThread) -> anyhow::Result
     Ok(())
 }
 
-/// The modifiers of Control-Space, which opens the chat, and of
-/// Control-Shift-Space, which pauses listening.
-#[cfg(target_os = "macos")]
-fn shortcut_modifiers() -> (CGEventFlags, CGEventFlags) {
-    (CGEventFlags::CGEventFlagControl, CGEventFlags::CGEventFlagControl | CGEventFlags::CGEventFlagShift)
-}
-
-#[cfg(windows)]
-fn shortcut_modifiers() -> (takeover::Modifiers, takeover::Modifiers) {
-    (takeover::Modifiers::CONTROL, takeover::Modifiers::CONTROL | takeover::Modifiers::SHIFT)
-}

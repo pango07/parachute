@@ -10,9 +10,8 @@ use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, Win32Wind
 use serde_json::Value;
 use windows::Win32::Foundation::{ERROR_SUCCESS, HWND};
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONERROR, MB_YESNO, MessageBoxW, SW_SHOWNORMAL};
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONERROR, MB_YESNO, MessageBoxW};
+use windows::core::{HSTRING, w};
 use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows};
 
 use super::{Outbox, assemble, parse};
@@ -145,10 +144,8 @@ pub fn ensure_runtime() -> anyhow::Result<()> {
 
 /// Opens `url` in the default browser.
 pub fn open_url(url: &str) {
-    let result = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
-    // Anything above 32 is success.
-    if result.0 as usize <= 32 {
-        tracing::warn!(url, code = result.0 as usize, "could not open a link");
+    if let Err(e) = crate::app::open(url) {
+        tracing::warn!("{e:#}");
     }
 }
 

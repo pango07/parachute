@@ -4,12 +4,9 @@
 
 use std::os::windows::process::CommandExt as _;
 
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::core::{HSTRING, w};
 
 use super::Permission;
 
@@ -40,7 +37,9 @@ impl Permission {
             Permission::Microphone => "ms-settings:privacy-microphone",
             Permission::Screen | Permission::Accessibility | Permission::Input => "ms-settings:privacy",
         };
-        open(page);
+        if let Err(e) = crate::app::open(page) {
+            tracing::warn!("{e:#}");
+        }
     }
 }
 
@@ -61,20 +60,6 @@ fn consent(root: HKEY, key: &str) -> Option<String> {
     let units = &buffer[..(size as usize / 2).min(buffer.len())];
     let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
     Some(String::from_utf16_lossy(&units[..end]))
-}
-
-fn open(target: &str) {
-    // The shell may hand a URL to a COM handler; this balances its own
-    // initialization and leaves a thread that already has one alone.
-    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
-    let result = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(target), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
-    if com.is_ok() {
-        unsafe { CoUninitialize() };
-    }
-    // ShellExecuteW reports failure as a value of 32 or less.
-    if result.0 as usize <= 32 {
-        tracing::warn!("could not open {target} (error {})", result.0 as usize);
-    }
 }
 
 /// The program this process runs from.

@@ -63,6 +63,20 @@ Prefix ! on anything that sends, posts, submits, purchases or deletes, e.g. !k r
     };
 }
 
+/// The computer as the models are told about it.
+#[cfg(target_os = "macos")]
+macro_rules! computer {
+    () => {
+        "Mac"
+    };
+}
+#[cfg(windows)]
+macro_rules! computer {
+    () => {
+        "Windows PC"
+    };
+}
+
 #[cfg(target_os = "macos")]
 pub const ACT_DESCRIPTION: &str = act_description!("Mac", "cmd+t      ", "cmd+shift+n", "Safari     ");
 #[cfg(windows)]
@@ -72,7 +86,7 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: DO_TASK,
-            description: "Hand a task to your assistant, who operates the Mac until it is done and reports back. Use it for anything that takes more than a couple of obvious steps. Returns at once; progress and the result arrive later as messages. Starting a new task replaces the one in progress.",
+            description: concat!("Hand a task to your assistant, who operates the ", computer!(), " until it is done and reports back. Use it for anything that takes more than a couple of obvious steps. Returns at once; progress and the result arrive later as messages. Starting a new task replaces the one in progress."),
             parameters: json!({"type": "object", "required": ["task"], "properties": {
                 "task": {"type": "string", "description": "What the user wants, in full: every name, detail and preference they gave, and what to report back. For a follow-up, say how it relates to the previous task."},
             }}),
@@ -601,7 +615,7 @@ impl Toolbox {
             "open_url" => {
                 let url = s("url");
                 status("Opening link".into());
-                run_open(&[url])?;
+                crate::app::open(url)?;
                 Ok(format!("opened {url}"))
             }
             other => Err(anyhow::anyhow!("unknown action `{other}`").into()),
@@ -653,12 +667,6 @@ impl ActStream {
             let _ = self.tx.send(command);
         }
     }
-}
-
-fn run_open(args: &[&str]) -> anyhow::Result<()> {
-    let out = std::process::Command::new("/usr/bin/open").args(args).output()?;
-    anyhow::ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr).trim());
-    Ok(())
 }
 
 #[cfg(test)]
