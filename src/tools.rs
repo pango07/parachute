@@ -595,8 +595,8 @@ impl Toolbox {
             "open_app" => {
                 let app = s("name");
                 status(format!("Opening {app}"));
-                run_open(&["-a", app])?;
-                Ok(format!("opened {app}"))
+                let opened = ax::open_app(app)?;
+                Ok(format!("opened {opened}"))
             }
             "open_url" => {
                 let url = s("url");
