@@ -1,25 +1,29 @@
-//! A persistent ScreenCaptureKit stream of the primary display. ScreenCaptureKit
-//! only delivers a frame when something changed, so `version` doubles as
-//! change detection. Frames are JPEG-encoded only when actually sent.
+//! A persistent stream of the primary display: ScreenCaptureKit on macOS,
+//! Windows.Graphics.Capture on Windows. Both deliver a frame only when
+//! something changed, so `version` doubles as change detection. Frames are
+//! JPEG-encoded only when actually sent.
 //!
-//! Each frame also says which parts of the screen changed. `activity` counts
-//! only frames that changed the part being worked in, so a video playing in
-//! another window does not look like the app is still responding.
+//! Each frame may also say which parts of the screen changed. `activity`
+//! counts only frames that changed the part being worked in, so a video
+//! playing in another window does not look like the app is still responding.
+
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use mac::*;
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+pub use win::*;
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use anyhow::{Context, anyhow};
-use core_graphics::display::CGDisplay;
-use core_graphics::geometry::CGPoint;
 use image::ExtendedColorType;
 use image::codecs::jpeg::JpegEncoder;
-use screencapturekit::cv::CVPixelBufferLockFlags;
-use screencapturekit::prelude::*;
-use screencapturekit::screenshot_manager::SCScreenshotManager;
 
 use crate::ax::Rect;
-
+use crate::geom::Point;
 use crate::grid::GRID;
 
 #[derive(Default)]
@@ -62,41 +66,28 @@ struct Shared {
     changed: Condvar,
 }
 
-struct Handler(Arc<Shared>);
+impl Shared {
+    fn new() -> Arc<Self> {
+        Arc::new(Self { latest: Mutex::new(Latest::default()), changed: Condvar::new() })
+    }
 
-impl SCStreamOutputTrait for Handler {
-    fn did_output_sample_buffer(&self, sample: CMSampleBuffer, kind: SCStreamOutputType) {
-        if !matches!(kind, SCStreamOutputType::Screen) {
-            return;
-        }
-        let Some(pixels) = sample.pixel_buffer() else { return };
-        let Ok(guard) = pixels.lock(CVPixelBufferLockFlags::READ_ONLY) else { return };
-        let Some(slice) = (unsafe { guard.as_slice() }) else { return };
-        let (w, h) = (guard.width() as f64, guard.height() as f64);
-        let dirty: Option<Vec<Region>> = sample.dirty_rects().map(|rects| {
-            rects
-                .iter()
-                .map(|r| Region {
-                    left: r.origin.x / w,
-                    top: r.origin.y / h,
-                    right: (r.origin.x + r.size.width) / w,
-                    bottom: (r.origin.y + r.size.height) / h,
-                })
-                .collect()
-        });
-        let mut latest = self.0.latest.lock().unwrap();
+    /// Replaces the latest frame with the BGRA pixels `fill` writes into an
+    /// emptied buffer. `dirty` is the parts of the screen that changed, when
+    /// the platform reports them.
+    fn publish(&self, width: usize, height: usize, stride: usize, dirty: Option<&[Region]>, fill: impl FnOnce(&mut Vec<u8>)) {
+        let mut latest = self.latest.lock().unwrap();
         // Damage rectangles are coarse (a window behind the focused one can
         // report damage under it), so they only rule frames out; a pixel
         // fingerprint decides.
-        let may_touch_focus = match (&latest.focus, &dirty) {
+        let may_touch_focus = match (&latest.focus, dirty) {
             (Some(focus), Some(dirty)) => dirty.iter().any(|d| d.intersects(focus)),
             _ => true,
         };
         latest.bgra.clear();
-        latest.bgra.extend_from_slice(slice);
-        latest.width = guard.width();
-        latest.height = guard.height();
-        latest.stride = guard.bytes_per_row();
+        fill(&mut latest.bgra);
+        latest.width = width;
+        latest.height = height;
+        latest.stride = stride;
         latest.version += 1;
         if latest.focus.is_none() {
             latest.activity += 1;
@@ -108,7 +99,7 @@ impl SCStreamOutputTrait for Handler {
             }
         }
         drop(latest);
-        self.0.changed.notify_all();
+        self.changed.notify_all();
     }
 }
 
@@ -117,7 +108,8 @@ pub struct Frame {
     pub version: u64,
 }
 
-/// Where the captured display sits in global coordinates, in points.
+/// Where the captured display sits in global coordinates: points on macOS,
+/// physical pixels of the virtual screen on Windows.
 #[derive(Clone, Copy)]
 pub struct Geometry {
     pub x: f64,
@@ -127,14 +119,14 @@ pub struct Geometry {
 }
 
 impl Geometry {
-    pub fn to_global(self, nx: f64, ny: f64) -> CGPoint {
+    pub fn to_global(self, nx: f64, ny: f64) -> Point {
         let nx = nx.clamp(0.0, GRID);
         let ny = ny.clamp(0.0, GRID);
-        CGPoint::new(self.x + nx / GRID * self.width, self.y + ny / GRID * self.height)
+        Point::new(self.x + nx / GRID * self.width, self.y + ny / GRID * self.height)
     }
 
     /// A global point on the 0..1000 grid, as the model reads positions.
-    pub fn to_grid(self, p: CGPoint) -> (f64, f64) {
+    pub fn to_grid(self, p: Point) -> (f64, f64) {
         (((p.x - self.x) / self.width * GRID).round(), ((p.y - self.y) / self.height * GRID).round())
     }
 
@@ -152,6 +144,14 @@ impl Geometry {
             && r.y >= self.y - 1.0
             && r.x + r.width <= self.x + self.width + 1.0
             && r.y + r.height <= self.y + self.height + 1.0
+    }
+
+    /// The stream's frame size: the display scaled to `max_edge` on its
+    /// longer side, each side rounded down to an even number of pixels.
+    fn stream_size(self, max_edge: u32) -> (u32, u32) {
+        let scale = max_edge as f64 / self.width.max(self.height);
+        let even = |v: f64| ((v * scale) as u32) & !1;
+        (even(self.width), even(self.height))
     }
 }
 
@@ -178,93 +178,15 @@ impl Region {
     }
 }
 
-/// A full-resolution, cursor-free capture of the display, for locating
-/// targets precisely. Separate from the stream, which is scaled down for the
-/// realtime model.
-pub struct Snapshot {
-    pub image: screencapturekit::CGImage,
-}
-
+/// The primary display's stream. `start` and `snapshot` (a full-resolution,
+/// cursor-free capture for locating targets precisely) are per platform.
 pub struct Screen {
     shared: Arc<Shared>,
-    stream: SCStream,
-    filter: SCContentFilter,
-    pixels: (u32, u32),
+    backend: Backend,
     pub geometry: Geometry,
 }
 
 impl Screen {
-    /// Streams the primary display scaled to `max_edge` pixels on its longer
-    /// side, excluding this process's own windows (the overlay).
-    pub fn start(max_edge: u32, fps: u32) -> anyhow::Result<Self> {
-        let main_id = CGDisplay::main().id;
-        let (content, own_app) = Self::shareable_content_with_self()?;
-        let display = content
-            .displays()
-            .into_iter()
-            .find(|d| d.display_id() == main_id)
-            .context("primary display not shareable")?;
-        let frame = display.frame();
-        let geometry = Geometry {
-            x: frame.origin.x,
-            y: frame.origin.y,
-            width: frame.size.width,
-            height: frame.size.height,
-        };
-
-        let scale = max_edge as f64 / geometry.width.max(geometry.height);
-        let even = |v: f64| ((v * scale) as u32) & !1;
-        let filter = match &own_app {
-            Some(app) => SCContentFilter::create()
-                .with_display(&display)
-                .with_excluding_applications(&[app], &[])
-                .build()?,
-            None => SCContentFilter::create().with_display(&display).with_excluding_windows(&[]).build()?,
-        };
-        let config = SCStreamConfiguration::new()
-            .with_width(even(geometry.width))
-            .with_height(even(geometry.height))
-            .with_pixel_format(PixelFormat::BGRA)
-            .with_shows_cursor(true)
-            .with_queue_depth(3)
-            .with_minimum_frame_interval(&CMTime::new(1, fps as i32));
-
-        let shared = Arc::new(Shared { latest: Mutex::new(Latest::default()), changed: Condvar::new() });
-        let mut stream = SCStream::new(&filter, &config)?;
-        stream.add_output_handler(Handler(shared.clone()), SCStreamOutputType::Screen)?;
-        stream.start_capture().map_err(|e| anyhow!("screen capture: {e} (grant Screen Recording)"))?;
-        // The display mode's pixel size is the Retina backing size; `pixels_wide`
-        // reports points on scaled displays.
-        let mode = CGDisplay::main().display_mode().context("display mode")?;
-        let pixels = (mode.pixel_width() as u32, mode.pixel_height() as u32);
-        Ok(Self { shared, stream, filter, pixels, geometry })
-    }
-
-    pub fn snapshot(&self) -> anyhow::Result<Snapshot> {
-        let config = SCStreamConfiguration::new()
-            .with_width(self.pixels.0)
-            .with_height(self.pixels.1)
-            .with_pixel_format(PixelFormat::BGRA)
-            .with_shows_cursor(false);
-        let image = SCScreenshotManager::capture_image(&self.filter, &config).map_err(|e| anyhow!("snapshot: {e}"))?;
-        Ok(Snapshot { image })
-    }
-
-    /// The overlay window must be registered with the window server before we
-    /// can exclude it; retry briefly while AppKit finishes launching.
-    fn shareable_content_with_self() -> anyhow::Result<(SCShareableContent, Option<SCRunningApplication>)> {
-        let pid = std::process::id() as i32;
-        for _ in 0..20 {
-            let content = SCShareableContent::get()?;
-            if let Some(app) = content.applications().into_iter().find(|a| a.process_id() == pid) {
-                return Ok((content, Some(app)));
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        tracing::warn!("overlay not found in shareable content; it may appear in frames");
-        Ok((SCShareableContent::get()?, None))
-    }
-
     /// Hands the latest frame's BGRA pixels, width, height, row stride and
     /// version to `f`, without copying them, if a frame newer than `after` exists.
     pub fn with_newer_pixels<R>(&self, after: u64, f: impl FnOnce(&[u8], usize, usize, usize, u64) -> R) -> Option<R> {
@@ -288,8 +210,8 @@ impl Screen {
         self.shared.latest.lock().unwrap().activity
     }
 
-    /// Limits `activity` to changes inside `rect` (global points), or counts
-    /// every change when `None`.
+    /// Limits `activity` to changes inside `rect` (global coordinates), or
+    /// counts every change when `None`.
     pub fn focus_on(&self, rect: Option<Rect>) {
         let g = self.geometry;
         let region = rect.map(|r| Region {
@@ -351,12 +273,6 @@ impl Screen {
     }
 }
 
-impl Drop for Screen {
-    fn drop(&mut self) {
-        let _ = self.stream.stop_capture();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,8 +316,8 @@ mod tests {
             assert_eq!(g.to_grid(g.to_global(x, y)), (x, y));
         }
         let g = offset();
-        assert_eq!(g.to_grid(CGPoint::new(-960.0, 660.0)), (500.0, 500.0));
-        assert_eq!(g.to_grid(CGPoint::new(-959.0, 660.4)), (501.0, 500.0));
+        assert_eq!(g.to_grid(Point::new(-960.0, 660.0)), (500.0, 500.0));
+        assert_eq!(g.to_grid(Point::new(-959.0, 660.4)), (501.0, 500.0));
     }
 
     #[test]
@@ -409,7 +325,7 @@ mod tests {
         // Callers check `contains` first; a point off the display reads as
         // off the grid rather than pinned to its edge.
         let g = Geometry { x: 0.0, y: 0.0, width: 1000.0, height: 1000.0 };
-        assert_eq!(g.to_grid(CGPoint::new(-100.0, 1500.0)), (-100.0, 1500.0));
+        assert_eq!(g.to_grid(Point::new(-100.0, 1500.0)), (-100.0, 1500.0));
     }
 
     #[test]
@@ -506,5 +422,37 @@ mod tests {
         assert_eq!(l.hash_focus(), before);
         let no_frame_yet = Latest { focus: Some(TOP_LEFT), ..Latest::default() };
         assert_eq!(no_frame_yet.hash_focus(), before);
+    }
+
+    #[test]
+    fn the_stream_fits_the_longer_side_with_even_sides() {
+        let g = Geometry { x: 0.0, y: 0.0, width: 1512.0, height: 982.0 };
+        assert_eq!(g.stream_size(1280), (1280, 830));
+        let portrait = Geometry { x: 0.0, y: 0.0, width: 2160.0, height: 3840.0 };
+        assert_eq!(portrait.stream_size(1280), (720, 1280));
+    }
+
+    #[test]
+    fn only_frames_that_change_the_focus_count_as_activity() {
+        let shared = Shared::new();
+        let publish = |v: u8, dirty: Option<&[Region]>| shared.publish(8, 8, 32, dirty, |b| b.resize(8 * 8 * 4, v));
+        let counts = || {
+            let l = shared.latest.lock().unwrap();
+            (l.version, l.activity)
+        };
+        publish(0, None);
+        assert_eq!(counts(), (1, 1), "without a focus every frame counts");
+        {
+            let mut l = shared.latest.lock().unwrap();
+            l.focus = Some(TOP_LEFT);
+            l.focus_hash = l.hash_focus();
+        }
+        publish(0, None);
+        assert_eq!(counts(), (2, 1), "identical pixels");
+        let elsewhere = [Region { left: 0.6, top: 0.6, right: 1.0, bottom: 1.0 }];
+        publish(9, Some(&elsewhere));
+        assert_eq!(counts(), (3, 1), "damage reported only outside the focus");
+        publish(9, None);
+        assert_eq!(counts(), (4, 2));
     }
 }
