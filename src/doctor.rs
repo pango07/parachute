@@ -91,7 +91,7 @@ pub fn self_input_check(control: std::sync::Arc<crate::control::Control>, overla
     let exec = Executor::new(control.clone(), overlay, Speed::Fast);
     let start = Executor::cursor()?;
     let guard = control.guard();
-    let there = core_graphics::geometry::CGPoint::new(start.x + 40.0, start.y);
+    let there = crate::geom::Point::new(start.x + 40.0, start.y);
     exec.move_to(&guard, there, false).map_err(|e| anyhow::anyhow!("{e:?}"))?;
     exec.move_to(&guard, start, false).map_err(|e| anyhow::anyhow!("{e:?}"))?;
     std::thread::sleep(Duration::from_millis(200));

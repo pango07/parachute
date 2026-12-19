@@ -7,6 +7,7 @@ mod commands;
 mod control;
 mod doctor;
 mod elements;
+mod geom;
 mod grid;
 mod input;
 mod locate;

@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use core_graphics::geometry::CGPoint;
+use crate::geom::Point;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OwnedMutexGuard, mpsc};
 use tokio::task::JoinHandle;
@@ -140,7 +140,7 @@ pub fn failed(error: impl std::fmt::Display) -> Value {
 /// An arrow's tail and tip for pointing at `target`: from `tail` if given,
 /// otherwise from the side facing the middle of the screen, where there is
 /// usually room. The tip stops just short of the target.
-fn arrow(target: Rect, tail: Option<CGPoint>, g: crate::capture::Geometry) -> (CGPoint, CGPoint) {
+fn arrow(target: Rect, tail: Option<Point>, g: crate::capture::Geometry) -> (Point, Point) {
     let c = target.center();
     let middle = g.to_global(500.0, 500.0);
     let from = tail.unwrap_or(middle);
@@ -149,8 +149,8 @@ fn arrow(target: Rect, tail: Option<CGPoint>, g: crate::capture::Geometry) -> (C
     let (ux, uy) = if len < 1.0 { (-std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2) } else { (dx / len, dy / len) };
     let reach = |half: f64, u: f64| if u.abs() < 1e-6 { f64::MAX } else { (half + 8.0) / u.abs() };
     let edge = reach(target.width / 2.0, ux).min(reach(target.height / 2.0, uy));
-    let tip = CGPoint::new(c.x + ux * edge, c.y + uy * edge);
-    let tail = tail.unwrap_or(CGPoint::new(tip.x + ux * ARROW_LENGTH, tip.y + uy * ARROW_LENGTH));
+    let tip = Point::new(c.x + ux * edge, c.y + uy * edge);
+    let tail = tail.unwrap_or(Point::new(tip.x + ux * ARROW_LENGTH, tip.y + uy * ARROW_LENGTH));
     (tail, tip)
 }
 
@@ -332,7 +332,7 @@ impl Toolbox {
     }
 
     /// A point to scroll or drag at: an element's center, or a raw position.
-    fn point(&self, args: &Value, prefix: &str) -> anyhow::Result<Option<CGPoint>> {
+    fn point(&self, args: &Value, prefix: &str) -> anyhow::Result<Option<Point>> {
         let num = |k: &str| args.get(format!("{prefix}{k}")).and_then(Value::as_f64);
         if let Some((x, y)) = num("x").zip(num("y")) {
             return Ok(Some(self.screen.geometry.to_global(x, y)));
@@ -670,7 +670,7 @@ mod tests {
         let (tail, tip) = arrow(target, None, g);
         assert!(tail.x < tip.x && tail.y > tip.y, "{tail:?} -> {tip:?}");
         assert!(!target.contains(tip, 0.0) && target.contains(tip, 9.0), "{tip:?}");
-        let (tail, _) = arrow(target, Some(CGPoint::new(10.0, 10.0)), g);
+        let (tail, _) = arrow(target, Some(Point::new(10.0, 10.0)), g);
         assert_eq!((tail.x, tail.y), (10.0, 10.0));
     }
 
@@ -748,7 +748,7 @@ mod tests {
     #[test]
     fn an_arrow_aims_from_its_tail() {
         let target = Rect { x: 480.0, y: 480.0, width: 40.0, height: 40.0 };
-        let (tail, tip) = arrow(target, Some(CGPoint::new(500.0, 900.0)), square());
+        let (tail, tip) = arrow(target, Some(Point::new(500.0, 900.0)), square());
         assert_eq!((tail.x, tail.y), (500.0, 900.0));
         assert_eq!((tip.x, tip.y), (500.0, 528.0));
     }
