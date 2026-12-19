@@ -797,4 +797,186 @@ mod tests {
         assert_eq!(message(r#"{"error":{"message":"No tool output found."}}"#), "No tool output found.");
         assert_eq!(message("bad gateway"), "bad gateway");
     }
+
+    #[test]
+    fn replays_every_text_part_of_a_message_and_nothing_else() {
+        let said = json!({"type": "message", "id": "msg_1", "role": "assistant", "status": "completed", "content": [
+            {"type": "output_text", "text": "First."},
+            {"type": "refusal", "refusal": "No."},
+            {"type": "output_text", "text": "Second."},
+        ]});
+        assert_eq!(
+            replayable(&said),
+            Some(json!({"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": "First."}, {"type": "output_text", "text": "Second."},
+            ]}))
+        );
+        assert_eq!(replayable(&json!({"type": "message"})), Some(json!({"type": "message", "role": "assistant", "content": []})));
+    }
+
+    #[test]
+    fn replays_only_calls_and_messages() {
+        for item in [
+            json!({"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": null}),
+            json!({"type": "web_search_call", "id": "ws_1"}),
+            json!({"type": "function_call_output", "call_id": "c1", "output": "{}"}),
+            json!({"id": "x"}),
+            json!("message"),
+        ] {
+            assert_eq!(replayable(&item), None, "{item}");
+        }
+        // A call is replayed with exactly the fields the API needs back.
+        let call = replayable(&json!({"type": "function_call", "call_id": "c1", "name": "done", "arguments": "{\"summary\":\"ok\"}"})).unwrap();
+        let mut keys: Vec<&str> = call.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["arguments", "call_id", "name", "type"]);
+    }
+
+    fn passage_at(at: usize, word: &str) -> String {
+        format!("{}{word}", "x".repeat(at))
+    }
+
+    #[test]
+    fn nearby_matches_share_one_passage_and_distant_ones_do_not() {
+        let near = format!("needle{}needle{}", "a".repeat(400), "b".repeat(1000));
+        let found = snippets(&near, "needle");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].matches("needle").count(), 2);
+
+        let far = format!("needle{}needle", "a".repeat(2000));
+        assert_eq!(snippets(&far, "needle").len(), 2);
+    }
+
+    #[test]
+    fn passages_are_capped_and_earliest_first() {
+        let text: String = (0..SNIPPETS + 5).map(|i| format!("{}match{i:02}", "-".repeat(1000))).collect();
+        let found = snippets(&text, "MATCH");
+        assert_eq!(found.len(), SNIPPETS);
+        assert!(found[0].contains("match00"));
+        assert!(found[SNIPPETS - 1].contains(&format!("match{:02}", SNIPPETS - 1)));
+    }
+
+    #[test]
+    fn passages_reach_radius_characters_either_side_and_are_marked_as_excerpts() {
+        let text = format!("{}needle{}", "a".repeat(1000), "b".repeat(1000));
+        let found = snippets(&text, "needle");
+        assert_eq!(found, [format!("…{}needle{}…", "a".repeat(SNIPPET_RADIUS), "b".repeat(SNIPPET_RADIUS))]);
+    }
+
+    #[test]
+    fn a_phrase_that_occurs_is_matched_whole() {
+        let text = format!("{}{}", passage_at(0, "red apple"), passage_at(2000, "apple"));
+        let found = snippets(&text, "Red Apple");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].contains("red apple"));
+    }
+
+    #[test]
+    fn a_phrase_that_does_not_occur_falls_back_to_its_longer_words() {
+        let text = format!("{}{}", passage_at(0, "green "), passage_at(2000, "apple"));
+        assert_eq!(snippets(&text, "green apple pie").len(), 2);
+        // Words under four characters are too common to search for alone.
+        assert!(snippets("the cat sat on a mat", "the big cat").is_empty());
+        // Length is counted in characters, not bytes.
+        let text = format!("été{}café", "x".repeat(2000));
+        let found = snippets(&text, "été café crème");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].contains("café"));
+    }
+
+    #[test]
+    fn matching_ignores_case_in_any_script() {
+        let found = snippets(&format!("{}ÄPFEL{}", "a".repeat(50), "b".repeat(50)), "äpfel");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].contains("ÄPFEL"));
+    }
+
+    #[test]
+    fn passage_edges_never_split_a_character() {
+        // "€" is three bytes, so the radius lands inside one on both sides.
+        let text = format!("{}abneedlea{}", "€".repeat(200), "€".repeat(200));
+        let found = snippets(&text, "needle");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].starts_with("…€") && found[0].ends_with("€…"));
+        assert!(found[0].contains("abneedlea"));
+    }
+
+    #[test]
+    fn text_whose_lowercase_changes_length_yields_no_passages() {
+        // "İ" lowercases to two characters; positions in the lowercased text
+        // would not index the original, so nothing is returned rather than
+        // passages cut in the wrong places.
+        let text = format!("İstanbul {}needle", "a".repeat(1000));
+        assert!(snippets(&text, "needle").is_empty());
+    }
+
+    #[test]
+    fn invalid_requests_are_rejected_whatever_their_code() {
+        let kind = |error: Value| match Failure::from_error(&error)(anyhow::anyhow!("")) {
+            Failure::Transient(_) => "transient",
+            Failure::Rejected(_) => "rejected",
+            Failure::Fatal(_) => "fatal",
+        };
+        assert_eq!(kind(json!({"type": "invalid_request_error", "code": "server_error"})), "rejected");
+        assert_eq!(kind(json!({"type": "invalid_request_error", "code": "previous_response_not_found"})), "rejected");
+        assert_eq!(kind(json!({"type": "server_error"})), "transient");
+        assert_eq!(kind(json!({"code": "rate_limit_exceeded", "type": "requests"})), "transient");
+        assert_eq!(kind(json!({"type": "rate_limit_error"})), "transient");
+        assert_eq!(kind(json!({"code": "insufficient_quota", "type": "insufficient_quota"})), "fatal");
+        assert_eq!(kind(json!({})), "fatal");
+        assert_eq!(kind(Value::Null), "fatal");
+        assert_eq!(kind(json!("server_error")), "fatal");
+    }
+
+    #[test]
+    fn describes_an_error_by_its_message_or_else_in_full() {
+        assert_eq!(describe(&json!({"message": "Too long.", "code": "x"})), "Too long.");
+        assert_eq!(describe(&json!({"code": "x"})), r#"{"code":"x"}"#);
+        assert_eq!(Failure::Fatal(anyhow::anyhow!("boom")).into_error().to_string(), "boom");
+    }
+
+    #[test]
+    fn the_worker_tools_keep_their_names_and_required_arguments() {
+        let specs = specs();
+        let shape: Vec<(&str, Vec<&str>, Vec<&str>)> = specs
+            .iter()
+            .map(|s| {
+                assert_eq!(s["type"], "function");
+                assert!(!s["description"].as_str().unwrap().is_empty());
+                assert_eq!(s["parameters"]["type"], "object");
+                let required = s["parameters"]["required"].as_array().map(|r| r.iter().map(|k| k.as_str().unwrap()).collect()).unwrap_or_default();
+                let properties = s["parameters"]["properties"].as_object().unwrap();
+                for property in properties.values() {
+                    assert_eq!(property["type"], "string");
+                }
+                (s["name"].as_str().unwrap(), required, properties.keys().map(String::as_str).collect())
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                ("act", vec!["commands"], vec!["commands"]),
+                ("list_controls", vec![], vec![]),
+                ("read", vec![], vec!["find"]),
+                ("say", vec!["text"], vec!["text"]),
+                ("done", vec!["summary"], vec!["summary"]),
+                ("ask_user", vec!["question"], vec!["question"]),
+            ]
+        );
+        assert_eq!(specs[0]["description"], tools::ACT_DESCRIPTION);
+    }
+
+    #[test]
+    fn text_arguments_are_trimmed_and_default_to_empty() {
+        let args = json!({"summary": "  Sent it.\n", "count": 3});
+        assert_eq!(text_arg(&args, "summary"), "Sent it.");
+        assert_eq!(text_arg(&args, "count"), "");
+        assert_eq!(text_arg(&args, "missing"), "");
+        assert_eq!(text_arg(&json!("summary"), "summary"), "");
+    }
+
+    #[test]
+    fn a_call_is_answered_with_its_output() {
+        assert_eq!(output("c1", "{\"ok\":true}"), json!({"type": "function_call_output", "call_id": "c1", "output": "{\"ok\":true}"}));
+    }
 }

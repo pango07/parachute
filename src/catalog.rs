@@ -80,4 +80,40 @@ mod tests {
         assert_eq!(openai_voice_models(&list), vec!["gpt-realtime-2.1", "gpt-live-1.2"]);
         assert_eq!(openai_worker_models(&list), vec!["o5", "gpt-6.1-terra", "gpt-6-astra"]);
     }
+
+    fn ids(ids: &[&str]) -> Value {
+        json!({"data": ids.iter().map(|id| json!({"id": id})).collect::<Vec<_>>()})
+    }
+
+    #[test]
+    fn voice_models_are_realtime_or_gpt_live_but_never_transcription() {
+        let list = ids(&[
+            "gpt-4o-mini-realtime-preview", "gpt-live-1.2", "gpt-realtime-transcription", "gpt-4o-transcribe",
+            "x-gpt-live", "gpt-6-audio", "gpt-realtime-2.1",
+        ]);
+        assert_eq!(openai_voice_models(&list), vec!["gpt-realtime-2.1", "gpt-live-1.2", "gpt-4o-mini-realtime-preview"]);
+    }
+
+    #[test]
+    fn worker_models_are_gpt_or_numbered_o_models_that_can_chat() {
+        let list = ids(&[
+            "o3", "o4-mini", "o", "omni-moderation-latest", "chatgpt-4o-latest", "davinci-002", "gpt-6",
+            "gpt-4o-mini-tts", "gpt-4o-search-preview", "computer-use-preview", "gpt-5-computer-use", "gpt-3.5-turbo-instruct",
+            "gpt-live-1.2", "gpt-image-2", "gpt-4o-realtime-preview", "sora-2",
+        ]);
+        assert_eq!(openai_worker_models(&list), vec!["o4-mini", "o3", "gpt-6"]);
+    }
+
+    #[test]
+    fn lists_are_newest_first_and_tolerate_odd_entries() {
+        let list = json!({"data": [{"id": "gpt-5"}, {"object": "model"}, {"id": 7}, {"id": "gpt-6"}, {"id": "gpt-5.5"}]});
+        assert_eq!(openai_worker_models(&list), vec!["gpt-6", "gpt-5.5", "gpt-5"]);
+        assert!(openai_worker_models(&json!({})).is_empty());
+        assert!(openai_voice_models(&json!({"data": "nope"})).is_empty());
+    }
+
+    #[test]
+    fn the_default_voice_is_offered() {
+        assert!(VOICES.contains(&crate::provider::DEFAULT_VOICE));
+    }
 }

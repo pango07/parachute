@@ -320,4 +320,315 @@ mod tests {
         handle(&json!({"type": "response.done"}), &mut state, &mut out);
         assert_eq!(out[0]["type"], "response.create");
     }
+
+    fn config(speak_replies: bool, voice: Option<&str>) -> SessionConfig {
+        SessionConfig {
+            model: None,
+            voice: voice.map(str::to_string),
+            instructions: "Be brief.".into(),
+            tools: vec![crate::tools::ToolSpec {
+                name: "act",
+                description: "Operate the Mac.",
+                parameters: json!({"type": "object", "properties": {"commands": {"type": "string"}}}),
+            }],
+            quiet_tools: &["ignore"],
+            speak_replies,
+            video: None,
+        }
+    }
+
+    fn types(out: &[Value]) -> Vec<&str> {
+        out.iter().map(|m| m["type"].as_str().unwrap()).collect()
+    }
+
+    fn creates(out: &[Value]) -> usize {
+        out.iter().filter(|m| m["type"] == "response.create").count()
+    }
+
+    #[test]
+    fn session_update_declares_tools_audio_and_turn_taking() {
+        let update = session_update(&config(true, None), "gpt-realtime-x");
+        assert_eq!(update["type"], "session.update");
+        let session = &update["session"];
+        assert_eq!(session["type"], "realtime");
+        assert_eq!(session["model"], "gpt-realtime-x");
+        assert_eq!(session["instructions"], "Be brief.");
+        assert_eq!(session["output_modalities"], json!(["audio"]));
+        assert_eq!(
+            session["tools"],
+            json!([{"type": "function", "name": "act", "description": "Operate the Mac.",
+                "parameters": {"type": "object", "properties": {"commands": {"type": "string"}}}}])
+        );
+        assert_eq!(session["tool_choice"], "auto");
+        assert_eq!(session["parallel_tool_calls"], false);
+
+        let input = &session["audio"]["input"];
+        assert_eq!(input["format"], json!({"type": "audio/pcm", "rate": 24000}));
+        assert_eq!(input["transcription"]["model"], "gpt-transcribe");
+        let turns = &input["turn_detection"];
+        assert_eq!(turns["type"], "semantic_vad");
+        assert_eq!(turns["create_response"], true);
+        // Interrupting is decided here, not by the server's voice detection.
+        assert_eq!(turns["interrupt_response"], false);
+
+        let output = &session["audio"]["output"];
+        assert_eq!(output["format"], json!({"type": "audio/pcm", "rate": 24000}));
+        assert_eq!(output["voice"], DEFAULT_VOICE);
+    }
+
+    #[test]
+    fn session_update_honours_the_chosen_voice_and_text_replies() {
+        let session = &session_update(&config(false, Some("cedar")), DEFAULT_MODEL)["session"];
+        assert_eq!(session["output_modalities"], json!(["text"]));
+        assert_eq!(session["audio"]["output"]["voice"], "cedar");
+        // Quiet tools are still offered to the model; only their handling differs.
+        assert_eq!(session["tools"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_frame_is_an_image_item_that_asks_for_no_reply() {
+        let mut state = State::default();
+        let mut out = Vec::new();
+        encode(Up::Frame(crate::capture::Frame { jpeg: vec![0xff, 0xd8], version: 7 }), &mut state, &mut out);
+        assert_eq!(types(&out), ["conversation.item.create"]);
+        let item = &out[0]["item"];
+        assert_eq!(item["id"], "frame_1");
+        assert_eq!(item["role"], "user");
+        assert_eq!(item["content"][0]["type"], "input_image");
+        assert_eq!(item["content"][0]["image_url"], format!("data:image/jpeg;base64,{}", B64.encode([0xff, 0xd8])));
+        assert!(!state.response_active);
+    }
+
+    #[test]
+    fn old_frames_are_deleted_oldest_first_as_new_ones_arrive() {
+        let mut state = State::default();
+        let mut out = Vec::new();
+        for version in 0..FRAMES_KEPT as u64 {
+            encode(Up::Frame(crate::capture::Frame { jpeg: vec![1], version }), &mut state, &mut out);
+        }
+        assert!(out.iter().all(|m| m["type"] != "conversation.item.delete"));
+        for version in 0..3 {
+            out.clear();
+            encode(Up::Frame(crate::capture::Frame { jpeg: vec![1], version }), &mut state, &mut out);
+            assert_eq!(types(&out), ["conversation.item.create", "conversation.item.delete"]);
+            assert_eq!(out[1]["item_id"], format!("frame_{}", version + 1));
+        }
+        assert_eq!(state.frames, ["frame_4", "frame_5"]);
+    }
+
+    #[test]
+    fn only_the_latest_context_is_kept_and_it_asks_for_no_reply() {
+        let mut state = State::default();
+        let mut out = Vec::new();
+        encode(Up::Context("Pointer over Save.".into()), &mut state, &mut out);
+        assert_eq!(types(&out), ["conversation.item.create"]);
+        assert_eq!(out[0]["item"]["role"], "system");
+        assert_eq!(out[0]["item"]["content"][0], json!({"type": "input_text", "text": "Pointer over Save."}));
+        let first = out[0]["item"]["id"].clone();
+
+        // Frames and contexts share one counter, so ids never collide.
+        encode(Up::Frame(crate::capture::Frame { jpeg: vec![1], version: 0 }), &mut state, &mut out);
+        out.clear();
+        encode(Up::Context("Pointer over Cancel.".into()), &mut state, &mut out);
+        assert_eq!(types(&out), ["conversation.item.create", "conversation.item.delete"]);
+        assert_eq!(out[0]["item"]["id"], "context_3");
+        assert_eq!(out[1]["item_id"], first);
+        assert_eq!(state.frames.len(), 1);
+        assert_eq!(creates(&out), 0);
+    }
+
+    #[test]
+    fn typed_text_and_notes_are_user_messages_that_ask_for_a_reply() {
+        for up in [Up::Text("Open Mail".into()), Up::Note("The user stopped the task.".into())] {
+            let mut state = State::default();
+            let mut out = Vec::new();
+            encode(up, &mut state, &mut out);
+            assert_eq!(types(&out), ["conversation.item.create", "response.create"]);
+            assert_eq!(out[0]["item"]["role"], "user");
+            assert_eq!(out[0]["item"]["content"][0]["type"], "input_text");
+            assert!(state.response_active);
+        }
+    }
+
+    #[test]
+    fn a_report_is_relayed_as_a_message_that_asks_for_a_reply() {
+        let mut state = State::default();
+        let mut out = Vec::new();
+        encode(Up::Report(crate::worker::Report::Finished("Sent.".into())), &mut state, &mut out);
+        assert_eq!(types(&out), ["conversation.item.create", "response.create"]);
+        assert_eq!(out[0]["item"]["content"][0]["text"], "[Task finished. Tell the user briefly: Sent.]");
+    }
+
+    #[test]
+    fn a_tool_result_is_a_call_output_that_asks_for_a_reply() {
+        let mut state = State { quiet_tools: &["ignore"], ..State::default() };
+        let mut out = Vec::new();
+        encode(Up::ToolResult { id: "c9".into(), name: "act".into(), result: json!({"ok": true}) }, &mut state, &mut out);
+        assert_eq!(types(&out), ["conversation.item.create", "response.create"]);
+        assert_eq!(out[0]["item"], json!({"type": "function_call_output", "call_id": "c9", "output": "{\"ok\":true}"}));
+    }
+
+    #[test]
+    fn a_quiet_tool_result_neither_asks_for_a_reply_nor_queues_one() {
+        let mut state = State { quiet_tools: &["ignore"], response_active: true, ..State::default() };
+        let mut out = Vec::new();
+        encode(Up::ToolResult { id: "c1".into(), name: "ignore".into(), result: json!({}) }, &mut state, &mut out);
+        assert_eq!(types(&out), ["conversation.item.create"]);
+        assert!(!state.create_pending);
+        out.clear();
+        handle(&json!({"type": "response.done"}), &mut state, &mut out);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn replies_asked_for_during_a_response_are_sent_once_when_it_is_done() {
+        let mut state = State::default();
+        let mut out = Vec::new();
+        assert!(handle(&json!({"type": "response.created"}), &mut state, &mut out).is_empty());
+        encode(Up::Text("one".into()), &mut state, &mut out);
+        encode(Up::ToolResult { id: "c1".into(), name: "act".into(), result: json!({}) }, &mut state, &mut out);
+        assert_eq!(creates(&out), 0);
+        assert!(state.create_pending);
+
+        out.clear();
+        let events = handle(&json!({"type": "response.done"}), &mut state, &mut out);
+        assert!(matches!(&events[..], [Down::TurnComplete]));
+        assert_eq!(types(&out), ["response.create"]);
+        assert!(state.response_active && !state.create_pending);
+
+        // The deferred reply is now the active one; its end asks for nothing more.
+        out.clear();
+        let events = handle(&json!({"type": "response.done"}), &mut state, &mut out);
+        assert!(matches!(&events[..], [Down::TurnComplete]));
+        assert!(out.is_empty());
+        assert!(!state.response_active);
+
+        encode(Up::Text("two".into()), &mut state, &mut out);
+        assert_eq!(creates(&out), 1);
+    }
+
+    #[test]
+    fn mic_audio_is_appended_and_pausing_clears_it() {
+        let mut state = State::default();
+        let mut out = Vec::new();
+        encode(Up::Audio(vec![1, -2]), &mut state, &mut out);
+        assert_eq!(out[0], json!({"type": "input_audio_buffer.append", "audio": pcm_to_b64(&[1, -2])}));
+        out.clear();
+        encode(Up::Listening(true), &mut state, &mut out);
+        assert!(out.is_empty());
+        encode(Up::Listening(false), &mut state, &mut out);
+        assert_eq!(types(&out), ["input_audio_buffer.clear"]);
+        encode(Up::SpeakReplies(true), &mut state, &mut out);
+        assert_eq!(out[1]["session"], json!({"type": "realtime", "output_modalities": ["audio"]}));
+    }
+
+    #[test]
+    fn ready_only_on_the_first_session_update() {
+        let mut state = State::default();
+        let mut out = Vec::new();
+        assert!(matches!(&handle(&json!({"type": "session.updated"}), &mut state, &mut out)[..], [Down::Ready]));
+        assert!(handle(&json!({"type": "session.updated"}), &mut state, &mut out).is_empty());
+        assert!(out.is_empty());
+    }
+
+    fn audio_delta(item_id: &str, samples: &[i16]) -> Value {
+        json!({"type": "response.output_audio.delta", "item_id": item_id, "delta": pcm_to_b64(samples)})
+    }
+
+    #[test]
+    fn audio_deltas_play_and_add_up_per_item() {
+        let mut state = State::default();
+        let mut out = Vec::new();
+        let events = handle(&audio_delta("a", &[5, -5]), &mut state, &mut out);
+        assert!(matches!(&events[..], [Down::Audio(pcm)] if pcm == &[5, -5]));
+        let half_second = vec![0; OUTPUT_RATE as usize / 2];
+        let events = handle(&audio_delta("a", &half_second), &mut state, &mut out);
+        assert!(matches!(&events[..], [Down::Audio(pcm)] if pcm.len() == half_second.len()));
+        let speaking = state.speaking.as_ref().unwrap();
+        assert_eq!(speaking.item_id, "a");
+        assert!((speaking.total_ms - (500.0 + 2.0 * 1000.0 / OUTPUT_RATE as f64)).abs() < 1e-6);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn a_new_reply_cuts_off_the_one_still_playing_where_it_was() {
+        let mut state = State::default();
+        let mut out = Vec::new();
+        state.speaking = Some(Speaking { item_id: "old".into(), started: Instant::now(), total_ms: 60_000.0 });
+        let events = handle(&audio_delta("new", &[1]), &mut state, &mut out);
+        assert!(matches!(&events[..], [Down::Interrupted, Down::Audio(_)]));
+        assert_eq!(types(&out), ["conversation.item.truncate"]);
+        assert_eq!(out[0]["item_id"], "old");
+        assert_eq!(out[0]["content_index"], 0);
+        assert!(out[0]["audio_end_ms"].as_u64().unwrap() < 60_000);
+        assert_eq!(state.speaking.as_ref().unwrap().item_id, "new");
+    }
+
+    #[test]
+    fn a_reply_that_finished_playing_is_not_truncated() {
+        let mut state = State::default();
+        let mut out = Vec::new();
+        state.speaking = Some(Speaking { item_id: "old".into(), started: Instant::now(), total_ms: 0.0 });
+        let events = handle(&audio_delta("new", &[1]), &mut state, &mut out);
+        assert!(matches!(&events[..], [Down::Audio(_)]));
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn transcripts_and_speech_map_to_events() {
+        let mut state = State::default();
+        let mut out = Vec::new();
+        let mut one = |v: Value| handle(&v, &mut state, &mut out);
+        assert!(matches!(&one(json!({"type": "response.output_audio_transcript.delta", "delta": "Sure"}))[..], [Down::Said(t)] if t == "Sure"));
+        assert!(matches!(
+            &one(json!({"type": "conversation.item.input_audio_transcription.completed", "transcript": "open mail"}))[..],
+            [Down::Heard(t)] if t == "open mail"
+        ));
+        assert!(matches!(&one(json!({"type": "input_audio_buffer.speech_started"}))[..], [Down::UserSpeaking]));
+        for quiet in [
+            json!({"type": "input_audio_buffer.speech_stopped"}),
+            json!({"type": "conversation.item.input_audio_transcription.failed", "error": {}}),
+            json!({"type": "error", "error": {"message": "x"}}),
+            json!({"type": "rate_limits.updated"}),
+            json!({"type": "response.output_item.added", "item": {"type": "message", "id": "m1"}}),
+            json!({}),
+        ] {
+            assert!(one(quiet).is_empty());
+        }
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn a_completed_call_carries_its_parsed_arguments() {
+        let mut state = State::default();
+        let mut out = Vec::new();
+        handle(&json!({"type": "response.output_item.added", "item": {"type": "function_call", "id": "i1", "call_id": "c1", "name": "act"}}), &mut state, &mut out);
+        let done = handle(
+            &json!({"type": "response.function_call_arguments.done", "item_id": "i1", "call_id": "c1", "name": "act", "arguments": "{\"commands\":\"k return\"}"}),
+            &mut state,
+            &mut out,
+        );
+        let [Down::ToolCall { id, name, args }] = &done[..] else { panic!("{done:?}") };
+        assert_eq!((id.as_str(), name.as_str()), ("c1", "act"));
+        assert_eq!(args, &json!({"commands": "k return"}));
+        // The item is forgotten once its call is complete.
+        assert!(state.call_ids.is_empty());
+
+        let broken = handle(
+            &json!({"type": "response.function_call_arguments.done", "item_id": "i2", "call_id": "c2", "name": "act", "arguments": "{\"comm"}),
+            &mut state,
+            &mut out,
+        );
+        assert!(matches!(&broken[..], [Down::ToolCall { args, .. }] if args == &json!({})));
+    }
+
+    #[test]
+    fn a_call_starting_with_nothing_playing_interrupts_nothing() {
+        let mut state = State::default();
+        let mut out = Vec::new();
+        let events = handle(&json!({"type": "response.output_item.added", "item": {"type": "function_call", "id": "i1", "call_id": "c1", "name": "act"}}), &mut state, &mut out);
+        assert!(matches!(&events[..], [Down::ToolCallStarted { id, name }] if id == "c1" && name == "act"));
+        assert!(out.is_empty());
+        assert_eq!(state.call_ids.get("i1").map(String::as_str), Some("c1"));
+    }
 }

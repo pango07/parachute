@@ -154,4 +154,49 @@ mod tests {
         let samples = vec![0, 1, -1, i16::MAX, i16::MIN];
         assert_eq!(b64_to_pcm(&pcm_to_b64(&samples)), samples);
     }
+
+    #[test]
+    fn pcm_is_little_endian_16_bit() {
+        assert_eq!(pcm_to_b64(&[1, -2]), B64.encode([0x01, 0x00, 0xfe, 0xff]));
+        assert_eq!(pcm_to_b64(&[]), "");
+    }
+
+    #[test]
+    fn undecodable_audio_is_silence_and_a_stray_byte_is_dropped() {
+        assert!(b64_to_pcm("not base64!").is_empty());
+        assert!(b64_to_pcm("").is_empty());
+        assert_eq!(b64_to_pcm(&B64.encode([0x01, 0x00, 0x7f])), vec![1]);
+    }
+
+    #[test]
+    fn relays_each_report_with_what_to_tell_the_user() {
+        assert_eq!(relay(Report::Progress("Two of four sent".into())), "[Progress from your assistant. Tell the user in a few words: Two of four sent]");
+        assert_eq!(relay(Report::Finished("All four sent.".into())), "[Task finished. Tell the user briefly: All four sent.]");
+        assert_eq!(relay(Report::NeedsUser("Which account?".into())), "[Your assistant needs the user to continue. Ask them: Which account?]");
+        assert_eq!(relay(Report::Failed("no window".into())), "[The task failed: no window. Tell the user briefly.]");
+    }
+
+    #[test]
+    fn only_gpt_live_is_live_and_it_takes_no_frames() {
+        assert!(is_live(DEFAULT_MODEL));
+        assert!(is_live("gpt-live-2"));
+        assert!(!is_live("gpt-realtime-2.1"));
+        assert!(!is_live("my-gpt-live"));
+        assert!(frame_policy(DEFAULT_MODEL).is_none());
+
+        let policy = frame_policy("gpt-realtime-2.1").unwrap();
+        assert_eq!(policy.min_interval, Duration::from_millis(1000));
+        assert!(policy.keepalive.is_none());
+        assert!(!policy.throttle_action_frames);
+    }
+
+    #[test]
+    fn websocket_messages_parse_as_json_whether_text_or_binary() {
+        use tokio_tungstenite::tungstenite::Message;
+        let event = serde_json::json!({"type": "x"});
+        assert_eq!(ws_json(&ws_text(&event)), Some(event.clone()));
+        assert_eq!(ws_json(&Message::binary(event.to_string().into_bytes())), Some(event));
+        assert_eq!(ws_json(&Message::text("not json")), None);
+        assert_eq!(ws_json(&Message::Ping(Vec::new().into())), None);
+    }
 }

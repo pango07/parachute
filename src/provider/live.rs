@@ -599,4 +599,256 @@ mod tests {
         assert_eq!(context["type"], "session.thinking.append");
         assert!(context["delegation_id"].is_null());
     }
+
+    fn delegation(state: &mut State, id: &str, offset_ms: u64, now: Instant) -> Vec<Down> {
+        let created = json!({"type": "session.delegation.created", "offset_ms": offset_ms, "delegation": {"id": id, "target": "client"}});
+        handle(Incoming::Event(created), state, now).unwrap()
+    }
+
+    fn task_of(events: &[Down]) -> (&str, &Value) {
+        match events.iter().find(|e| matches!(e, Down::ToolCall { .. })) {
+            Some(Down::ToolCall { id, args, .. }) => (id.as_str(), args),
+            _ => panic!("no delegation in {events:?}"),
+        }
+    }
+
+    #[test]
+    fn a_delegation_waits_for_its_words_no_longer_than_transcript_wait() {
+        let mut state = State::default();
+        let now = Instant::now();
+        heard(&mut state, "Open ", 400, now);
+        assert!(delegation(&mut state, "d1", 900, now).is_empty());
+        assert!(state.next_deadline().is_some_and(|at| at <= now + TRANSCRIPT_WAIT));
+        assert!(tick(&mut state, now + TRANSCRIPT_WAIT - Duration::from_millis(1)).is_empty());
+        assert!(state.pending.is_some());
+
+        let events = tick(&mut state, now + TRANSCRIPT_WAIT);
+        let [Down::Heard(said), Down::ToolCall { id, name, args }] = &events[..] else { panic!("{events:?}") };
+        assert_eq!((said.as_str(), id.as_str(), name.as_str()), ("Open", "d1", DO_TASK));
+        // Without the rest of the transcript, it goes with what was heard.
+        assert_eq!(args["task"], "Open");
+        assert!(state.pending.is_none());
+        assert_eq!(state.delegation.as_deref(), Some("d1"));
+    }
+
+    #[test]
+    fn a_delegation_already_transcribed_goes_at_once() {
+        let mut state = State::default();
+        let now = Instant::now();
+        heard(&mut state, "Mute the call.", 1200, now);
+        let events = delegation(&mut state, "d1", 900, now);
+        let [Down::Heard(said), Down::ToolCall { id, args, .. }] = &events[..] else { panic!("{events:?}") };
+        assert_eq!((said.as_str(), id.as_str()), ("Mute the call.", "d1"));
+        assert_eq!(args["task"], "Mute the call.");
+    }
+
+    #[test]
+    fn a_delegation_for_another_target_is_ignored() {
+        let mut state = State::default();
+        let now = Instant::now();
+        let created = json!({"type": "session.delegation.created", "offset_ms": 0, "delegation": {"id": "d1", "target": "server"}});
+        assert!(handle(Incoming::Event(created), &mut state, now).unwrap().is_empty());
+        assert!(state.pending.is_none());
+        assert!(tick(&mut state, now + TRANSCRIPT_WAIT).is_empty());
+    }
+
+    #[test]
+    fn each_delegation_carries_what_was_said_since_the_last() {
+        let mut state = State::default();
+        let now = Instant::now();
+        heard(&mut state, "Open Mail.", 500, now);
+        handle(Incoming::Event(json!({"type": "session.output_transcript.delta", "delta": "Opening Mail."})), &mut state, now).unwrap();
+        let first = delegation(&mut state, "d1", 500, now);
+        assert_eq!(task_of(&first).1["task"], "Open Mail.");
+
+        heard(&mut state, "Archive the ", 1500, now);
+        handle(Incoming::Event(json!({"type": "session.output_transcript.delta", "delta": "On it."})), &mut state, now).unwrap();
+        heard(&mut state, "first message.", 2500, now);
+        let events = delegation(&mut state, "d2", 2400, now);
+        let (id, args) = task_of(&events);
+        assert_eq!(id, "d2");
+        assert_eq!(args["task"], "Archive the first message.");
+        assert_eq!(
+            args["context"],
+            "User: Open Mail.\nParachute: Opening Mail.\nUser: Archive the\nParachute: On it.\nUser: first message."
+        );
+    }
+
+    #[test]
+    fn a_delegation_with_nothing_new_said_repeats_the_last_request() {
+        let mut state = State::default();
+        let now = Instant::now();
+        heard(&mut state, "Scroll down.", 300, now);
+        delegation(&mut state, "d1", 300, now);
+        let again = delegation(&mut state, "d2", 300, now);
+        assert_eq!(task_of(&again), ("d2", &json!({"task": "Scroll down.", "context": "User: Scroll down."})));
+    }
+
+    #[test]
+    fn a_typed_request_joins_the_next_delegation() {
+        let mut state = State::default();
+        let mut out = Vec::new();
+        encode(Up::Text("Rename it to Q3.".into()), &mut state, &mut out);
+        let [Outgoing::Event(event)] = &out[..] else { panic!() };
+        assert_eq!(event["type"], "session.instructions.append");
+        assert!(event["content"].as_str().unwrap().contains("\"Rename it to Q3.\""));
+        let events = delegation(&mut state, "d1", 0, Instant::now());
+        assert_eq!(task_of(&events).1["task"], "Rename it to Q3.");
+    }
+
+    #[test]
+    fn every_report_goes_to_the_current_delegation() {
+        let mut state = State { delegation: Some("d7".into()), ..State::default() };
+        let mut out = Vec::new();
+        for report in [
+            Report::Progress("Two left.".into()),
+            Report::Finished("Sent.".into()),
+            Report::NeedsUser("Which one?".into()),
+            Report::Failed("no window".into()),
+        ] {
+            encode(Up::Report(report), &mut state, &mut out);
+        }
+        let sent: Vec<(&str, &str)> = out
+            .iter()
+            .map(|o| match o {
+                Outgoing::Event(e) => {
+                    assert_eq!(e["delegation_id"], "d7");
+                    (e["type"].as_str().unwrap(), e["content"].as_str().unwrap())
+                }
+                Outgoing::Audio(_) => panic!(),
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [
+                ("session.thinking.append", "Progress on the task: Two left."),
+                ("session.commentary.append", "The task is done. Sent."),
+                ("session.commentary.append", "To continue, the assistant needs the user to answer: Which one?"),
+                ("session.commentary.append", "The task failed: no window"),
+            ]
+        );
+    }
+
+    #[test]
+    fn taking_a_delegation_is_acknowledged_to_it_and_other_inputs_send_nothing() {
+        let mut state = State::default();
+        let mut out = Vec::new();
+        encode(Up::ToolResult { id: "d3".into(), name: DO_TASK.into(), result: json!({}) }, &mut state, &mut out);
+        encode(Up::ToolResult { id: "c1".into(), name: "act".into(), result: json!({}) }, &mut state, &mut out);
+        encode(Up::Frame(crate::capture::Frame { jpeg: vec![1], version: 1 }), &mut state, &mut out);
+        encode(Up::SpeakReplies(false), &mut state, &mut out);
+        encode(Up::Listening(false), &mut state, &mut out);
+        let [Outgoing::Event(ack)] = &out[..] else { panic!() };
+        assert_eq!(ack["type"], "session.thinking.append");
+        assert_eq!(ack["delegation_id"], "d3");
+
+        encode(Up::Note("The user stopped the task.".into()), &mut state, &mut out);
+        encode(Up::Audio(vec![1, 2]), &mut state, &mut out);
+        let [_, Outgoing::Event(note), Outgoing::Audio(samples)] = &out[..] else { panic!() };
+        assert_eq!(note["type"], "session.instructions.append");
+        assert!(note["delegation_id"].is_null());
+        assert_eq!(samples, &[1, 2]);
+    }
+
+    #[test]
+    fn appends_have_unique_ids_and_are_cut_to_the_limit() {
+        let mut state = State::default();
+        let mut out = Vec::new();
+        encode(Up::Context("é".repeat(MAX_APPEND_CHARS + 50)), &mut state, &mut out);
+        encode(Up::Context("short".into()), &mut state, &mut out);
+        let [Outgoing::Event(long), Outgoing::Event(short)] = &out[..] else { panic!() };
+        assert_eq!(long["content"].as_str().unwrap().chars().count(), MAX_APPEND_CHARS);
+        assert_eq!((long["event_id"].as_str(), short["event_id"].as_str()), (Some("parachute_1"), Some("parachute_2")));
+    }
+
+    #[test]
+    fn hanging_up_drops_what_was_half_heard() {
+        let mut state = State::default();
+        let now = Instant::now();
+        assert!(matches!(&handle(Incoming::Event(json!({"type": "session.started"})), &mut state, now).unwrap()[..], [Down::Ready]));
+        heard(&mut state, "Open my", 900, now);
+        handle(Incoming::Event(json!({"type": "session.output_transcript.delta", "delta": "Sure, opening"})), &mut state, now).unwrap();
+        heard(&mut state, "Never mind", 1500, now);
+        state.pause();
+
+        assert!(state.hearing.is_empty() && state.heard_until_ms == 0 && !state.in_turn);
+        assert!(tick(&mut state, now + TURN_GAP).is_empty());
+        // What the voice had said is kept; the unfinished words are not.
+        assert_eq!(state.lines, [(Who::User, "Open my".to_string()), (Who::Parachute, "Sure, opening".to_string())]);
+        // A new session is ready again and told the conversation so far.
+        assert!(matches!(&handle(Incoming::Event(json!({"type": "session.started"})), &mut state, now).unwrap()[..], [Down::Ready]));
+        let [Outgoing::Event(note)] = &state.resume()[..] else { panic!() };
+        assert_eq!(note["type"], "session.instructions.append");
+        assert!(note["content"].as_str().unwrap().ends_with("User: Open my\nParachute: Sure, opening"));
+    }
+
+    #[test]
+    fn a_delegation_waiting_at_hang_up_goes_ahead_without_its_words() {
+        let mut state = State::default();
+        let now = Instant::now();
+        heard(&mut state, "Open my", 400, now);
+        delegation(&mut state, "d1", 2000, now);
+        state.pause();
+        let events = tick(&mut state, now + TRANSCRIPT_WAIT);
+        let [Down::ToolCall { id, args, .. }] = &events[..] else { panic!("{events:?}") };
+        assert_eq!(id, "d1");
+        assert_eq!(args["task"], "");
+    }
+
+    #[test]
+    fn resuming_a_session_with_no_history_sends_nothing() {
+        assert!(State::default().resume().is_empty());
+    }
+
+    #[test]
+    fn the_voice_answering_completes_what_the_user_said() {
+        let mut state = State::default();
+        let now = Instant::now();
+        heard(&mut state, "What time ", 300, now);
+        assert!(heard(&mut state, "is it?", 600, now).is_empty());
+        let events = handle(Incoming::Event(json!({"type": "session.output_transcript.delta", "delta": "It's noon."})), &mut state, now).unwrap();
+        assert!(matches!(&events[..], [Down::Heard(h), Down::Said(s)] if h == "What time is it?" && s == "It's noon."));
+    }
+
+    #[test]
+    fn an_utterance_ends_after_a_gap_in_transcripts() {
+        let mut state = State::default();
+        let now = Instant::now();
+        heard(&mut state, "Hello", 300, now);
+        assert!(tick(&mut state, now + UTTERANCE_GAP - Duration::from_millis(1)).is_empty());
+        assert!(matches!(&tick(&mut state, now + UTTERANCE_GAP)[..], [Down::Heard(t)] if t == "Hello"));
+    }
+
+    #[test]
+    fn the_session_closing_is_an_error() {
+        let closed = json!({"type": "session.closed", "reason": "idle"});
+        let error = handle(Incoming::Event(closed), &mut State::default(), Instant::now()).unwrap_err();
+        assert!(error.to_string().contains("idle"));
+        for quiet in ["session.paused", "session.resumed", "session.usage.updated", "error", "something.new"] {
+            assert!(handle(Incoming::Event(json!({"type": quiet})), &mut State::default(), Instant::now()).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn session_settings_depend_on_the_transport() {
+        let config = SessionConfig {
+            model: None,
+            voice: None,
+            instructions: "Hi.".into(),
+            tools: Vec::new(),
+            quiet_tools: &[],
+            speak_replies: true,
+            video: None,
+        };
+        let socket = session(&config, DEFAULT_MODEL, false);
+        assert_eq!(socket["delegation"], json!({"type": "client"}));
+        assert_eq!(socket["audio"]["format"], json!({"type": "audio/pcm", "rate": 24000}));
+        assert_eq!(socket["audio"]["output"]["voice"], super::super::openai::DEFAULT_VOICE);
+        assert!(socket.get("wake_policy").is_none());
+
+        let webrtc = session(&config, DEFAULT_MODEL, true);
+        assert_eq!(webrtc["wake_policy"], json!({"type": "speech"}));
+        assert_eq!(webrtc["idle_timeout_s"], IDLE_TIMEOUT_S);
+        assert!(webrtc["audio"].get("format").is_none());
+    }
 }
