@@ -69,10 +69,48 @@ pub fn with_instructions(prompt: &str, instructions: Option<&str>) -> String {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Os {
+    Mac,
+    Windows,
+}
+
+const OS: Os = if cfg!(windows) { Os::Windows } else { Os::Mac };
+
+/// What each `{{placeholder}}` in the prompts says on macOS and on Windows.
+const OS_WORDING: [(&str, &str, &str); 2] = [
+    ("{{computer}}", "Mac", "Windows PC"),
+    ("{{keys}}", "", "- This is Windows, not a Mac. Shortcuts use ctrl, alt, shift and win (`k ctrl+l`, `k alt+tab`). To open an app `o App` cannot find, use the Start menu, not Spotlight: `k win`, type its name with `t`, then `k return`. Files and folders are in File Explorer (`k win+e`)."),
+];
+
+/// `prompt` in `os`'s words. A line holding only a placeholder that says
+/// nothing there is left out.
+fn for_os(prompt: &str, os: Os) -> String {
+    prompt
+        .split_inclusive('\n')
+        .filter_map(|line| {
+            let mut line = line.to_string();
+            for (placeholder, mac, windows) in OS_WORDING {
+                let text = if os == Os::Windows { windows } else { mac };
+                if text.is_empty() && line.trim_end() == placeholder {
+                    return None;
+                }
+                line = line.replace(placeholder, text);
+            }
+            Some(line)
+        })
+        .collect()
+}
+
+/// The worker model's instructions.
+pub fn worker_prompt() -> String {
+    for_os(include_str!("worker.md"), OS)
+}
+
 /// The voice model's instructions: GPT-Live delegates, and may or may not see the screen.
 fn voice_prompt(live: bool, sees: bool) -> String {
     if !live {
-        return include_str!("prompt.md").to_string();
+        return for_os(include_str!("prompt.md"), OS);
     }
     let (sight, questions) = if sees {
         (
@@ -85,7 +123,7 @@ fn voice_prompt(live: bool, sees: bool) -> String {
             "Delegate questions about what is on screen too; never guess at it.",
         )
     };
-    include_str!("live.md").replace("{{sight}}", sight).replace("{{questions}}", questions)
+    for_os(&include_str!("live.md").replace("{{sight}}", sight).replace("{{questions}}", questions), OS)
 }
 
 /// Sends screen frames upstream: whenever the screen changes, at most as often
@@ -162,7 +200,7 @@ pub async fn run(options: Options, overlay: Overlay, notch: Notch, notch_actions
         model: options.worker_model.clone(),
         effort: options.worker_effort.clone(),
         tier: options.worker_tier.clone(),
-        instructions: with_instructions(include_str!("worker.md"), options.instructions.as_deref()),
+        instructions: with_instructions(&worker_prompt(), options.instructions.as_deref()),
     };
     let delegated = live && options.delegation == Delegation::Responses;
     tracing::info!(delegation = ?options.delegation, video = options.video_fps.is_some(), "voice session");
@@ -613,8 +651,51 @@ mod tests {
 
     #[test]
     fn the_realtime_prompt_is_used_as_written_for_a_model_that_is_not_live() {
-        assert_eq!(voice_prompt(false, true), include_str!("prompt.md"));
-        assert_eq!(voice_prompt(false, false), include_str!("prompt.md"));
+        assert_eq!(voice_prompt(false, true), for_os(include_str!("prompt.md"), OS));
+        assert_eq!(voice_prompt(false, false), for_os(include_str!("prompt.md"), OS));
+    }
+
+    const PROMPTS: [(&str, &str); 3] = [("worker", include_str!("worker.md")), ("live", include_str!("live.md")), ("realtime", include_str!("prompt.md"))];
+
+    /// The macOS prompts as they were before they learned about Windows. A
+    /// change to a prompt's macOS wording changes its copy here too.
+    #[test]
+    fn the_macos_prompts_are_word_for_word_what_they_were() {
+        let before = [include_str!("../tests/macos-prompts/worker.md"), include_str!("../tests/macos-prompts/live.md"), include_str!("../tests/macos-prompts/prompt.md")];
+        for ((name, prompt), before) in PROMPTS.into_iter().zip(before) {
+            assert_eq!(for_os(prompt, Os::Mac), before, "{name} prompt");
+        }
+    }
+
+    #[test]
+    fn the_windows_prompts_speak_of_windows() {
+        for (name, prompt) in PROMPTS {
+            let windows = for_os(prompt, Os::Windows);
+            assert!(windows.contains("Windows PC"), "{name} prompt");
+            assert!(!windows.contains("user's Mac") && !windows.contains("the Mac "), "{name} prompt");
+            assert!(!windows.contains("{{computer}}") && !windows.contains("{{keys}}"), "{name} prompt");
+        }
+        for prompt in [include_str!("worker.md"), include_str!("prompt.md")] {
+            let windows = for_os(prompt, Os::Windows);
+            assert!(windows.contains("Start menu") && windows.contains("File Explorer") && windows.contains("`k win`"), "{windows}");
+            assert!(windows.lines().any(|line| line.starts_with("- This is Windows") && line.ends_with("(`k win+e`).")), "the key tips are a list item of their own");
+        }
+    }
+
+    #[test]
+    fn an_empty_placeholder_line_is_left_out_and_the_rest_kept() {
+        assert_eq!(for_os("a\n{{keys}}\nb {{computer}}\n", Os::Mac), "a\nb Mac\n");
+        assert_eq!(for_os("a\n{{keys}}\nb", Os::Windows).lines().count(), 3);
+        assert_eq!(for_os("no newline at the end", Os::Windows), "no newline at the end");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_build_sends_the_windows_prompts() {
+        assert_eq!(OS, Os::Windows);
+        assert!(worker_prompt().contains("Windows PC"));
+        assert!(voice_prompt(true, true).contains("Windows PC"));
+        assert!(voice_prompt(false, false).contains("Start menu"));
     }
 
     #[test]
@@ -634,7 +715,7 @@ mod tests {
             ("live, seeing", voice_prompt(true, true)),
             ("live, blind", voice_prompt(true, false)),
             ("realtime", voice_prompt(false, false)),
-            ("worker", include_str!("worker.md").to_string()),
+            ("worker", worker_prompt()),
         ] {
             assert!(!prompt.contains("{{") && !prompt.contains("}}"), "{name} prompt has a placeholder");
             assert!(!prompt.trim().is_empty(), "{name} prompt is empty");

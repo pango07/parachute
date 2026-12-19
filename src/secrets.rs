@@ -1,30 +1,23 @@
-//! The OpenAI API key comes from the environment or the login Keychain, never a file.
+//! The OpenAI API key comes from the environment or the system's credential
+//! store (the login Keychain on macOS, Credential Manager on Windows), never a file.
+
+#[cfg(target_os = "macos")] mod mac;
+#[cfg(target_os = "macos")] use mac as platform;
+#[cfg(windows)] mod win;
+#[cfg(windows)] use win as platform;
 
 use anyhow::{Context, bail};
-use security_framework::passwords::{get_generic_password, set_generic_password};
 
-const SERVICE: &str = "parachute";
-const ACCOUNT: &str = "openai";
 pub const KEY_ENV: &str = "OPENAI_API_KEY";
-/// Where the key was kept before the app was renamed; read once and moved.
-const LEGACY_SERVICE: &str = "updraft";
 
-/// The key from the environment, else the Keychain.
+/// The key from the environment, else the credential store.
 pub fn stored_key() -> Option<String> {
     if let Ok(key) = std::env::var(KEY_ENV)
         && !key.trim().is_empty()
     {
         return Some(key.trim().to_string());
     }
-    let read = |service| get_generic_password(service, ACCOUNT).ok().and_then(|b| String::from_utf8(b).ok());
-    if let Some(key) = read(SERVICE) {
-        return Some(key);
-    }
-    let key = read(LEGACY_SERVICE)?;
-    if let Err(e) = store(&key) {
-        tracing::warn!("could not move the key to its new Keychain item: {e:#}");
-    }
-    Some(key)
+    platform::load()
 }
 
 pub fn api_key() -> anyhow::Result<String> {
@@ -35,7 +28,7 @@ pub fn api_key() -> anyhow::Result<String> {
 }
 
 pub fn store(key: &str) -> anyhow::Result<()> {
-    set_generic_password(SERVICE, ACCOUNT, key.trim().as_bytes()).context("save to Keychain")
+    platform::save(key)
 }
 
 pub fn store_from_stdin() -> anyhow::Result<()> {
@@ -47,7 +40,7 @@ pub fn store_from_stdin() -> anyhow::Result<()> {
         bail!("no key entered");
     }
     store(key)?;
-    eprintln!("Saved to your login Keychain (service “{SERVICE}”).");
+    eprintln!("Saved to {}.", platform::LOCATION);
     Ok(())
 }
 

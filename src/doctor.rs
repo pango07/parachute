@@ -1,6 +1,11 @@
 //! `parachute doctor`: exercises every local subsystem without a model, so a
 //! missing permission or broken capture shows up before a session does.
 
+#[cfg(target_os = "macos")] mod mac;
+#[cfg(target_os = "macos")] use mac as platform;
+#[cfg(windows)] mod win;
+#[cfg(windows)] use win as platform;
+
 use std::time::Duration;
 
 use crate::overlay::Overlay;
@@ -36,10 +41,8 @@ pub fn run(overlay: Overlay) -> bool {
     std::thread::sleep(Duration::from_millis(500));
     let mut healthy = true;
 
-    healthy &= report("accessibility", match ax::is_trusted(false) {
-        true => Ok("granted".into()),
-        false => Err(anyhow::anyhow!("not granted (System Settings → Privacy & Security → Accessibility)")),
-    });
+    let (permission, granted) = platform::permission();
+    healthy &= report(permission, granted);
 
     healthy &= report("screen capture", (|| {
         let screen = Screen::start(1280, 4)?;
@@ -59,7 +62,7 @@ pub fn run(overlay: Overlay) -> bool {
         while let Ok(chunk) = rx.try_recv() {
             samples.extend(chunk);
         }
-        anyhow::ensure!(!samples.is_empty(), "no audio captured (grant Microphone)");
+        anyhow::ensure!(!samples.is_empty(), "no audio captured ({})", platform::NO_AUDIO);
         let rms = (samples.iter().map(|s| (*s as f64).powi(2)).sum::<f64>() / samples.len() as f64).sqrt();
         Ok(format!("{:.1}s captured at 16 kHz with echo cancellation, RMS level {rms:.0}", samples.len() as f64 / 16_000.0))
     })());
