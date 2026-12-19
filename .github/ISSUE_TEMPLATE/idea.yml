@@ -1,0 +1,11 @@
+name: Idea
+description: A feature or change you'd like
+labels: [idea]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you'd like
+      description: What you want to do with Parachute, and what gets in the way today.
+    validations:
+      required: true

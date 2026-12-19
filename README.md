@@ -70,4 +70,4 @@ Contributions are welcome, especially toward Windows. Start with [CONTRIBUTING.m
 
 ## License
 
-[MIT](LICENSE). Parachute is an independent project built on OpenAI’s public APIs. It is not affiliated with or endorsed by OpenAI.
+[MIT](LICENSE), except the Parachute name and logo ([brand/README.md](brand/README.md#using-the-name-and-logo)). Parachute is an independent project built on OpenAI’s public APIs. It is not affiliated with or endorsed by OpenAI.

@@ -3,9 +3,10 @@ name: Release
 # Pushing a tag such as v0.1.0 builds the disk image and attaches it to a
 # GitHub release. Run by hand, it only builds the image, as an artifact.
 #
-# With the signing secrets set (see CONTRIBUTING.md), the image is signed
-# with a Developer ID and notarized. Without them it is signed ad hoc, and
-# macOS asks to open it anyway the first time.
+# With the signing secrets set in the release environment (see
+# CONTRIBUTING.md), the image is signed with a Developer ID and notarized.
+# Without them it is signed ad hoc, and macOS asks to open it anyway the
+# first time.
 
 on:
   push:
@@ -19,12 +20,19 @@ jobs:
   release:
     name: Disk image
     runs-on: macos-26
+    # The release environment holds the signing secrets and waits for a
+    # maintainer to approve each run.
+    environment: release
     env:
       SIGNED: ${{ secrets.MACOS_CERTIFICATE != '' }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Check the tag matches the app's version
         if: github.ref_type == 'tag'
@@ -65,7 +73,7 @@ jobs:
 
       - run: scripts/release-macos.sh
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Parachute
           path: target/Parachute-*.dmg
@@ -83,4 +91,4 @@ jobs:
           This build is not notarized yet. The first time you open it, macOS says it can't check it: open System Settings, go to Privacy & Security, and click **Open Anyway**. macOS asks for Parachute's permissions again with each new version.
           EOF
           fi
-          gh release create "$GITHUB_REF_NAME" target/Parachute-*.dmg --title "Parachute ${GITHUB_REF_NAME#v}" --notes-file "$notes" --generate-notes
+          gh release create "$GITHUB_REF_NAME" target/Parachute-*.dmg --repo "$GITHUB_REPOSITORY" --title "Parachute ${GITHUB_REF_NAME#v}" --notes-file "$notes" --generate-notes

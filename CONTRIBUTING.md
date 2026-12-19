@@ -32,6 +32,12 @@ parachute bench                  # how accurately each locating method hits cont
 
 `parachute task` and the app itself call OpenAI with your key and cost money. The `OPENAI_API_KEY` environment variable overrides the Keychain, and `parachute --help` lists the options that override Settings for one run.
 
+## How changes get in
+
+Parachute has one maintainer, [@pango07](https://github.com/pango07), who reviews every pull request and decides what the project takes on. For anything bigger than a fix, open an issue first so we can agree on the approach before you spend time on it.
+
+The `main` branch only changes through reviewed pull requests, and CI must pass. CI on a pull request from a fork waits until the maintainer approves the run, and it never sees the project's secrets. Releases are built only from the maintainer's tags, and each one waits for the maintainer's approval before it can sign anything. `scripts/github-settings.sh` applies these settings to the repository.
+
 ## Pull requests
 
 - Keep each pull request to one change, and say what you tested by hand.
@@ -93,7 +99,7 @@ git tag v0.2.0 && git push origin v0.2.0
 
 The Release workflow builds the disk image on macOS and attaches it to a GitHub release. Running the workflow by hand only builds the image, as an artifact.
 
-Without signing secrets, the image is signed ad hoc: macOS asks to open it anyway the first time, and asks for permissions again with each version. To sign with a Developer ID and notarize, set these repository secrets:
+Without signing secrets, the image is signed ad hoc: macOS asks to open it anyway the first time, and asks for permissions again with each version. To sign with a Developer ID and notarize, set these as secrets of the repository's `release` environment, not as repository secrets, so only an approved release run can read them:
 
 | Secret | What it is |
 |---|---|
@@ -107,4 +113,4 @@ Without signing secrets, the image is signed ad hoc: macOS asks to open it anywa
 
 ## License
 
-By contributing, you agree that your contributions are licensed under the [MIT License](LICENSE).
+By contributing, you agree that your contributions are licensed under the [MIT License](LICENSE). The Parachute name and logo are not part of that license; see [brand/README.md](brand/README.md#using-the-name-and-logo).

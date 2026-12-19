@@ -38,3 +38,7 @@ The interface uses the system's own faces: SF Pro Rounded (`ui-rounded`) for hea
 ## Voice
 
 Plain, short, sentence case. Say what happened or what to do next, in the user's terms: "Clicked Send", "Needs your answer", "Allowed Screen Recording already? Reopen Parachute to finish." Errors say what went wrong and where to fix it, and never apologise.
+
+## Using the name and logo
+
+The code is MIT licensed, but the Parachute name, the mark and the app icon are not covered by that license. They identify this project. You're welcome to fork Parachute and ship your own version, but give it a different name and icon, so nobody mistakes it for this one. Saying that your app is based on Parachute, with a link here, is fine.

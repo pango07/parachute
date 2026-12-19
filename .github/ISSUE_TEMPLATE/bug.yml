@@ -1,0 +1,29 @@
+name: Bug
+description: Something Parachute did wrong, or didn't do
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you asked for, what Parachute did, and what you expected.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: macOS 26.2
+    validations:
+      required: true
+  - type: input
+    id: models
+    attributes:
+      label: Models chosen in Settings
+      placeholder: gpt-live-1.2 voice, gpt-6.1-terra assistant
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The relevant lines of ~/Library/Logs/Parachute/parachute.log. The log holds what you asked Parachute to do, so remove anything private first.
+      render: text
