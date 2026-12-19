@@ -218,7 +218,7 @@ pub fn task(
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let instructions = crate::session::with_instructions(include_str!("worker.md"), crate::prefs::text(crate::prefs::INSTRUCTIONS).as_deref());
         let setup = crate::worker::Setup { key, model, effort, tier, instructions };
-        let worker = Worker::new(setup, toolbox, screen, tx);
+        let worker = Worker::new(setup, None, toolbox, screen, tx);
         let started = Instant::now();
         worker.start(task.to_string(), None).await;
         while let Some(report) = rx.recv().await {

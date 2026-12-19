@@ -9,6 +9,11 @@
 //! response in memory, so each step sends only what is new; that halves the
 //! time per step against a fresh HTTP request. `act` commands run while the
 //! model is still writing the rest of the call.
+//!
+//! With GPT-Live it can instead be the model GPT-Live delegates to
+//! ("Responses delegation"): the same loop, but requests go through the
+//! voice session and the response starts the moment GPT-Live hands it a
+//! request, with the conversation already in it.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,6 +50,8 @@ const SAY_GAP: Duration = Duration::from_secs(8);
 const CONTEXT_RESET_TOKENS: u64 = 150_000;
 /// Tries per request when the failure is the network's or the server's.
 const ATTEMPTS: u32 = 3;
+/// How long the backend may go without an event before a request counts as lost.
+const BACKEND_SILENCE: Duration = Duration::from_secs(45);
 const RETRY_AFTER: Duration = Duration::from_secs(1);
 
 /// The most page text handed over in one read, and the most searched.
@@ -77,8 +84,16 @@ pub struct Setup {
     pub instructions: String,
 }
 
+/// GPT-Live's delegation backend, reached through the voice session: requests
+/// go out as client events, and the response's events come back.
+pub struct Backend {
+    pub requests: mpsc::UnboundedSender<Value>,
+    pub events: Mutex<mpsc::UnboundedReceiver<Value>>,
+}
+
 pub struct Worker {
     setup: Setup,
+    backend: Option<Backend>,
     toolbox: Arc<Toolbox>,
     screen: Arc<Screen>,
     reports: mpsc::UnboundedSender<Report>,
@@ -180,9 +195,16 @@ struct Turn {
 }
 
 impl Worker {
-    pub fn new(setup: Setup, toolbox: Arc<Toolbox>, screen: Arc<Screen>, reports: mpsc::UnboundedSender<Report>) -> Arc<Self> {
+    pub fn new(
+        setup: Setup,
+        backend: Option<Backend>,
+        toolbox: Arc<Toolbox>,
+        screen: Arc<Screen>,
+        reports: mpsc::UnboundedSender<Report>,
+    ) -> Arc<Self> {
         let worker = Arc::new(Self {
             setup,
+            backend,
             toolbox,
             screen,
             reports,
@@ -202,7 +224,7 @@ impl Worker {
     /// Opens a connection in the background if none is waiting, so a task
     /// does not wait for one.
     pub fn connect_ahead(self: &Arc<Self>) {
-        if self.socket.lock().unwrap().as_ref().is_some_and(|s| s.opened.elapsed() < SOCKET_AGE) {
+        if self.backend.is_some() || self.socket.lock().unwrap().as_ref().is_some_and(|s| s.opened.elapsed() < SOCKET_AGE) {
             return;
         }
         let this = self.clone();
@@ -244,14 +266,32 @@ impl Worker {
         let replaced = self.stop().await;
         self.connect_ahead();
         self.toolbox.notch().task_started(&task);
-        let stop = Arc::new(AtomicBool::new(false));
         let brief = match conversation {
-            Some(said) => format!("{task}\n\nThe conversation so far, for context:\n{said}"),
-            None => task,
+            Some(said) => format!("Task: {task}\n\nThe conversation so far, for context:\n{said}"),
+            None => format!("Task: {task}"),
         };
+        self.launch(brief);
+        replaced
+    }
+
+    /// Takes over a response GPT-Live's backend has already begun. Must be
+    /// awaited before that response's events are passed on, since it first
+    /// discards whatever an earlier one left behind.
+    pub async fn start_delegated(self: &Arc<Self>) {
+        self.stop().await;
+        let Some(backend) = &self.backend else { return };
+        let mut events = backend.events.lock().await;
+        while events.try_recv().is_ok() {}
+        drop(events);
+        *self.thread.lock().await = Thread::default();
+        self.toolbox.notch().task_started("Working on it");
+        self.launch("The screen as you begin:".to_string());
+    }
+
+    fn launch(self: &Arc<Self>, brief: String) {
+        let stop = Arc::new(AtomicBool::new(false));
         let handle = tokio::spawn(self.clone().run(brief, stop.clone()));
         *self.running.lock().unwrap() = Some(Running { stop, handle });
-        replaced
     }
 
     /// Stops the task in progress; true if there was one.
@@ -290,6 +330,42 @@ impl Worker {
 
     async fn work(&self, task: &str, stop: &Arc<AtomicBool>) -> anyhow::Result<Report> {
         let mut thread = self.thread.lock().await;
+        let report = self.steps(&mut thread, task, stop).await?;
+        tracing::info!("task carried out");
+        if self.backend.is_some() {
+            self.conclude(&mut thread, stop).await;
+        }
+        Ok(report)
+    }
+
+    /// A delegated response ends only once every call has its answer, so the
+    /// last calls are answered and the backend writes the reply GPT-Live
+    /// passes on. Nothing more is carried out: the task has ended.
+    async fn conclude(&self, thread: &mut Thread, stop: &Arc<AtomicBool>) {
+        stop.store(true, Ordering::SeqCst);
+        for _ in 0..2 {
+            // With nothing left to answer the response is already over, and
+            // asking for another makes GPT-Live delegate the request again.
+            if thread.pending.is_empty() {
+                return;
+            }
+            match self.respond(thread, &[], stop).await {
+                Ok(turn) if !turn.calls.is_empty() => {
+                    let over = "The task has ended; nothing more will be carried out. Reply to the user in one short sentence.";
+                    thread.previous = Some(turn.id);
+                    thread.pending = turn.calls.iter().map(|c| output(&c.call_id, over)).collect();
+                    abandon(turn.calls).await;
+                }
+                Ok(_) => return,
+                Err(failure) => {
+                    tracing::warn!("the delegated reply did not finish: {:#}", failure.into_error());
+                    return;
+                }
+            }
+        }
+    }
+
+    async fn steps(&self, thread: &mut Thread, task: &str, stop: &Arc<AtomicBool>) -> anyhow::Result<Report> {
         if thread.context_tokens > CONTEXT_RESET_TOKENS {
             *thread = Thread::default();
         }
@@ -298,7 +374,7 @@ impl Worker {
 
         for step in 0..MAX_STEPS {
             let think = Instant::now();
-            let turn = match self.respond(&thread, &fresh, stop).await {
+            let turn = match self.respond(thread, &fresh, stop).await {
                 Ok(turn) => turn,
                 Err(Failure::Rejected(e)) if thread.previous.is_some() => {
                     tracing::warn!("the conversation was refused, starting a new one: {e:#}");
@@ -306,7 +382,7 @@ impl Worker {
                     if step > 0 {
                         fresh = vec![self.first_look(&format!("{task}\n\n{RESUMED}")).await];
                     }
-                    self.respond(&thread, &fresh, stop).await.map_err(Failure::into_error)?
+                    self.respond(thread, &fresh, stop).await.map_err(Failure::into_error)?
                 }
                 Err(failure) => return Err(failure.into_error()),
             };
@@ -412,7 +488,7 @@ impl Worker {
         let Look { app, controls, attention, .. } =
             seen.unwrap_or(Look { taken: Instant::now(), app, controls: String::new(), attention: None });
         let attention = attention.map(|a| format!("\nWhere the user is looking: {a}")).unwrap_or_default();
-        self.screenshot_message(&format!("Task: {task}\n\nFrontmost app: {app}{attention}\n{controls}")).await
+        self.screenshot_message(&format!("{task}\n\nFrontmost app: {app}{attention}\n{controls}")).await
     }
 
     async fn screenshot_message(&self, text: &str) -> Value {
@@ -435,7 +511,15 @@ impl Worker {
         let mut attempt = 1;
         loop {
             let mut calls = Vec::new();
-            let failure = match self.attempt(thread, &input, &mut calls, stop).await {
+            let attempted = match &self.backend {
+                // GPT-Live starts the first response itself, as it delegates.
+                Some(backend) => {
+                    let request = thread.previous.is_some() || attempt > 1;
+                    self.attempt_backend(backend, &input, request, &mut calls, stop).await
+                }
+                None => self.attempt(thread, &input, &mut calls, stop).await,
+            };
+            let failure = match attempted {
                 Ok(turn) => return Ok(Turn { calls, sent: input, ..turn }),
                 Err(failure) => failure,
             };
@@ -520,6 +604,35 @@ impl Worker {
             }
         }
         Err(Failure::Transient(anyhow::anyhow!("the connection to OpenAI ended early")))
+    }
+
+    /// One request through GPT-Live: the new items, then, unless GPT-Live has
+    /// already begun the response, a request for it.
+    async fn attempt_backend(
+        &self,
+        backend: &Backend,
+        input: &[Value],
+        request: bool,
+        calls: &mut Vec<Call>,
+        stop: &Arc<AtomicBool>,
+    ) -> Result<Turn, Failure> {
+        let mut events = backend.events.lock().await;
+        let send = |event: Value| backend.requests.send(event).map_err(|_| Failure::Fatal(anyhow::anyhow!("the voice session has ended")));
+        for item in input {
+            send(json!({"type": "response.item.create", "item": item}))?;
+        }
+        if request {
+            send(json!({"type": "response.create"}))?;
+        }
+        loop {
+            let event = tokio::time::timeout(BACKEND_SILENCE, events.recv())
+                .await
+                .map_err(|_| Failure::Transient(anyhow::anyhow!("GPT-Live's backend stopped answering")))?
+                .ok_or_else(|| Failure::Fatal(anyhow::anyhow!("the voice session has ended")))?;
+            if let Some(turn) = self.on_event(&event, calls, stop)? {
+                return Ok(turn);
+            }
+        }
     }
 
     fn on_event(&self, v: &Value, calls: &mut Vec<Call>, stop: &Arc<AtomicBool>) -> Result<Option<Turn>, Failure> {
@@ -750,6 +863,21 @@ fn text_arg(args: &Value, key: &str) -> String {
     args.get(key).and_then(Value::as_str).unwrap_or_default().trim().to_string()
 }
 
+/// What GPT-Live is told to run as its delegation backend: this worker's
+/// model, instructions and tools. Answers end with a reply GPT-Live passes
+/// on, so the tools are optional there.
+pub fn backend_settings(setup: &Setup) -> Value {
+    json!({
+        "model": setup.model,
+        "instructions": setup.instructions,
+        "tools": specs(),
+        "tool_choice": "auto",
+        "parallel_tool_calls": true,
+        "reasoning": {"effort": setup.effort},
+        "service_tier": setup.tier,
+    })
+}
+
 fn specs() -> Vec<Value> {
     let function = |name: &str, description: &str, parameters: Value| {
         json!({"type": "function", "name": name, "description": description, "parameters": parameters})
@@ -959,6 +1087,19 @@ mod tests {
         assert_eq!(describe(&json!({"message": "Too long.", "code": "x"})), "Too long.");
         assert_eq!(describe(&json!({"code": "x"})), r#"{"code":"x"}"#);
         assert_eq!(Failure::Fatal(anyhow::anyhow!("boom")).into_error().to_string(), "boom");
+    }
+
+    #[test]
+    fn gpt_live_runs_the_worker_model_with_its_tools_optional() {
+        let setup = Setup { key: String::new(), model: "m".into(), effort: "none".into(), tier: "priority".into(), instructions: "Work.".into() };
+        let settings = backend_settings(&setup);
+        assert_eq!(settings["model"], "m");
+        assert_eq!(settings["instructions"], "Work.");
+        assert_eq!(settings["tool_choice"], "auto", "the reply after the last call is what GPT-Live passes on");
+        assert_eq!(settings["reasoning"], json!({"effort": "none"}));
+        assert_eq!(settings["service_tier"], "priority");
+        assert_eq!(settings["tools"], json!(specs()));
+        assert!(settings.get("store").is_none() && settings.get("input").is_none());
     }
 
     #[test]

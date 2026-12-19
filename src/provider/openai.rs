@@ -160,7 +160,7 @@ fn encode(up: Up, state: &mut State, out: &mut Vec<Value>) {
             "type": "realtime", "output_modalities": modalities(on),
         }})),
         Up::Listening(false) => out.push(json!({"type": "input_audio_buffer.clear"})),
-        Up::Listening(true) => {}
+        Up::Listening(true) | Up::Backend(_) => {}
         // Only the latest is kept: it describes the moment the user spoke.
         Up::Context(text) => {
             state.frame_counter += 1;
@@ -334,6 +334,7 @@ mod tests {
             quiet_tools: &["ignore"],
             speak_replies,
             video: None,
+            backend: None,
         }
     }
 

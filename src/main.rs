@@ -86,6 +86,16 @@ struct Overrides {
     /// that takes video (GPT-Live). Off, it connects without video.
     #[arg(long, env = "PARACHUTE_VIDEO_FPS")]
     video_fps: Option<String>,
+
+    /// Who carries out what GPT-Live delegates: `client`, Parachute's own
+    /// worker (the default), or `responses`, the same model run by GPT-Live.
+    #[arg(long, env = "PARACHUTE_DELEGATION")]
+    delegation: Option<String>,
+
+    /// Send silence instead of the microphone and play no replies, as a
+    /// benchmark does so the room cannot change its results.
+    #[arg(long)]
+    mute: bool,
 }
 
 impl Overrides {
@@ -116,6 +126,8 @@ impl Overrides {
             worker_tier,
             instructions: prefs::text(prefs::INSTRUCTIONS),
             video_fps: prefs::video_fps(self.video_fps.clone().or_else(|| prefs::text(prefs::VIDEO_FPS)).as_deref()),
+            mute: self.mute,
+            delegation: provider::Delegation::from_name(&self.chosen(&self.delegation, prefs::DELEGATION, "client")).unwrap_or_default(),
         })
     }
 }

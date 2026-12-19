@@ -15,7 +15,7 @@ use crate::locate::Locator;
 use crate::overlay::Overlay;
 use crate::notch::{Action, Notch};
 use crate::prefs;
-use crate::provider::{self, Down, FramePolicy, SessionConfig, Up, Video};
+use crate::provider::{self, Delegation, Down, FramePolicy, SessionConfig, Up, Video};
 use serde_json::{Value, json};
 
 use crate::elements::Viewer;
@@ -43,6 +43,10 @@ pub struct Options {
     pub instructions: Option<String>,
     /// Screen video frames a second for a voice model that takes video; `None` sends none.
     pub video_fps: Option<u32>,
+    /// Who carries out what GPT-Live delegates.
+    pub delegation: Delegation,
+    /// Silence goes up instead of the microphone, and replies are not played.
+    pub mute: bool,
 }
 
 type Actions = Arc<Mutex<mpsc::UnboundedReceiver<Action>>>;
@@ -153,6 +157,15 @@ pub async fn run(options: Options, overlay: Overlay, notch: Notch, notch_actions
 
     let model = options.model.clone().unwrap_or_else(|| provider::DEFAULT_MODEL.to_string());
     let live = provider::is_live(&model);
+    let setup = worker::Setup {
+        key: options.key.clone(),
+        model: options.worker_model.clone(),
+        effort: options.worker_effort.clone(),
+        tier: options.worker_tier.clone(),
+        instructions: with_instructions(include_str!("worker.md"), options.instructions.as_deref()),
+    };
+    let delegated = live && options.delegation == Delegation::Responses;
+    tracing::info!(delegation = ?options.delegation, video = options.video_fps.is_some(), "voice session");
     let config = SessionConfig {
         model: Some(model.clone()),
         voice: options.voice.clone(),
@@ -161,6 +174,7 @@ pub async fn run(options: Options, overlay: Overlay, notch: Notch, notch_actions
         quiet_tools: &[IGNORE],
         speak_replies: speak_replies.load(Ordering::Relaxed),
         video: options.video_fps.filter(|_| live).map(|fps| Video { screen: screen.clone(), fps }),
+        backend: delegated.then(|| worker::backend_settings(&setup)),
     };
     notch.models(&model, &options.worker_model);
     let voice_session = tokio::spawn(provider::run(options.key.clone(), config, up_rx, down_tx));
@@ -168,8 +182,12 @@ pub async fn run(options: Options, overlay: Overlay, notch: Notch, notch_actions
     // While paused, nothing from the mic leaves the Mac.
     let mic_up = up_tx.clone();
     let mic_on = settings.listening.clone();
+    let mute = options.mute;
     tokio::spawn(async move {
-        while let Some(samples) = mic_rx.recv().await {
+        while let Some(mut samples) = mic_rx.recv().await {
+            if mute {
+                samples.fill(0);
+            }
             if mic_on.load(Ordering::Relaxed) && mic_up.send(Up::Audio(samples)).await.is_err() {
                 break;
             }
@@ -227,14 +245,24 @@ pub async fn run(options: Options, overlay: Overlay, notch: Notch, notch_actions
     let toolbox = Arc::new(Toolbox::new(executor, screen.clone(), locator, overlay.clone(), notch.clone()));
 
     let (report_tx, mut report_rx) = mpsc::unbounded_channel::<Report>();
+    let (backend_events, backend) = if delegated {
+        let (requests, mut outgoing) = mpsc::unbounded_channel::<Value>();
+        let (events_tx, events) = mpsc::unbounded_channel::<Value>();
+        let backend_up = up_tx.clone();
+        tokio::spawn(async move {
+            while let Some(request) = outgoing.recv().await {
+                if backend_up.send(Up::Backend(request)).await.is_err() {
+                    break;
+                }
+            }
+        });
+        (Some(events_tx), Some(worker::Backend { requests, events: Mutex::new(events) }))
+    } else {
+        (None, None)
+    };
     let worker = Worker::new(
-        worker::Setup {
-            key: options.key.clone(),
-            model: options.worker_model,
-            effort: options.worker_effort,
-            tier: options.worker_tier,
-            instructions: with_instructions(include_str!("worker.md"), options.instructions.as_deref()),
-        },
+        setup,
+        backend,
         toolbox.clone(),
         screen.clone(),
         report_tx,
@@ -336,7 +364,7 @@ pub async fn run(options: Options, overlay: Overlay, notch: Notch, notch_actions
                 eprintln!("Parachute is listening. Speak, or type a request and press Return. Esc twice stops a task; Ctrl-C quits.");
             }
             Down::Audio(pcm) => {
-                if speak_replies.load(Ordering::Relaxed) {
+                if speak_replies.load(Ordering::Relaxed) && !options.mute {
                     speaker.play(&pcm);
                 }
             }
@@ -379,6 +407,12 @@ pub async fn run(options: Options, overlay: Overlay, notch: Notch, notch_actions
                 notch.phase("listening");
                 // A reply cut off mid-call never completes it; run what arrived.
                 streams.clear();
+            }
+            Down::Delegated => worker.start_delegated().await,
+            Down::Backend(event) => {
+                if let Some(events) = &backend_events {
+                    let _ = events.send(event);
+                }
             }
             Down::ToolCallStarted { id, name } if name == ACT => {
                 streams.insert(id.clone(), calls.start_act(id));
