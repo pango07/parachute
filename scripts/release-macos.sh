@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds a signed, notarized and stapled disk image for distribution:
-# target/Parachute-<version>.dmg.
+# target/Parachute.dmg. The name stays the same across versions, so
+# releases/latest/download/Parachute.dmg always points at the newest one.
 #
 #   PARACHUTE_SIGN_IDENTITY   a "Developer ID Application" identity (default: the first one found),
 #                             or "-" to sign ad hoc, which macOS asks to open anyway the first time
@@ -20,8 +21,7 @@ STAMP="--timestamp"
 scripts/build-app.sh "$IDENTITY" "$STAMP"
 APP="target/Parachute.app"
 
-VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' packaging/Info.plist)"
-DMG="target/Parachute-$VERSION.dmg"
+DMG="target/Parachute.dmg"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 ditto "$APP" "$STAGE/Parachute.app"

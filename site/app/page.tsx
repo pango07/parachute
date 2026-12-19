@@ -3,7 +3,7 @@ import { FeatureTour } from "@/components/FeatureTour";
 import { Mark } from "@/components/Mark";
 import { BuiltDiagram, DockPanel, NotchPanel, SetupPanel } from "@/components/Panels";
 import { SpeedChart } from "@/components/SpeedChart";
-import { PUBLISHED, REPO } from "@/site";
+import { DOWNLOAD, PUBLISHED, REPO } from "@/site";
 
 const SECTIONS = [
   ["how", "How Parachute works"],
@@ -67,7 +67,7 @@ export default function Home() {
         </div>
         <div className="header-right">
           <a className="pill dark wide-only" href={REPO}>GitHub</a>
-          <a className="pill light" href="#availability">Get Parachute</a>
+          <a className="pill light" href={DOWNLOAD}>Download</a>
         </div>
       </header>
 
@@ -294,12 +294,18 @@ export default function Home() {
               <h2 id="availability-title">Availability</h2>
               <p>
                 Parachute is free and open source under the MIT license. You need a Mac with Apple silicon on macOS 15 or
-                later and an OpenAI API key. To build it yourself you also need a Rust toolchain:
+                later and an OpenAI API key.
+              </p>
+              <p>
+                <a className="pill light" href={DOWNLOAD}>Download for Mac</a>
+              </p>
+              <p>
+                The download is signed and notarized by Apple: open it and drag Parachute to Applications. Every version
+                is on <a href={`${REPO}/releases`}>GitHub</a>. To build it yourself you also need a Rust toolchain:
               </p>
               <pre className="code" tabIndex={0} aria-label="Install commands"><code>{`git clone ${REPO}.git
 cd parachute
 ./scripts/install-macos.sh`}</code></pre>
-              <p>Signed and notarized downloads will be on <a href={`${REPO}/releases`}>GitHub</a>.</p>
             </section>
 
             <section id="ahead" aria-labelledby="ahead-title">

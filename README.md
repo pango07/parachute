@@ -27,7 +27,11 @@
 
 ## Get started
 
-You need a Mac with Apple silicon on macOS 15 or later, a [Rust toolchain](https://rustup.rs) and an [OpenAI API key](https://platform.openai.com/api-keys).
+You need a Mac with Apple silicon on macOS 15 or later and an [OpenAI API key](https://platform.openai.com/api-keys).
+
+**[Download Parachute for Mac](https://github.com/pango07/parachute/releases/latest/download/Parachute.dmg)**, signed and notarized by Apple. Open it and drag Parachute to Applications.
+
+To build it yourself instead, you also need a [Rust toolchain](https://rustup.rs):
 
 ```sh
 git clone https://github.com/pango07/parachute.git
