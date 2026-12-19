@@ -123,3 +123,53 @@ fn assemble(html: &str) -> String {
 }
 
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CSS: &str = include_str!("ui/common.css");
+    const JS: &str = include_str!("ui/common.js");
+    const MARK: &str = include_str!("../brand/mark.svg");
+    const NOTCH: &str = include_str!("ui/notch.html");
+    const SETUP: &str = include_str!("ui/setup.html");
+
+    fn assert_complete(name: &str, page: &str) {
+        for placeholder in ["/*PARACHUTE_CSS*/", "/*PARACHUTE_JS*/", "<!--MARK-->", "{{ICON}}"] {
+            assert!(!page.contains(placeholder), "{name} still has {placeholder}");
+        }
+        assert!(page.contains(CSS), "{name} lacks the shared styles");
+        assert!(page.contains(JS), "{name} lacks the shared script");
+        // The thermal is drawn by a WebGL shader in the shared script.
+        assert!(page.contains("THERMAL_FRAGMENT") && page.contains("gl_FragColor"), "{name} lacks the shader");
+        assert!(page.contains("thermal($(\"plume\")"), "{name} does not start the thermal");
+        assert!(page.contains("messageHandlers?.parachute"), "{name} cannot post to the app");
+        assert!(page.contains("receive(message)"), "{name} cannot be told anything");
+    }
+
+    #[test]
+    fn the_notch_page_is_complete_and_carries_the_mark() {
+        let page = assemble(NOTCH);
+        assert_complete("notch", &page);
+        assert!(page.contains(MARK));
+        assert!(!page.contains("data:image/png;base64,"), "the notch has no use for the icon");
+    }
+
+    #[test]
+    fn the_setup_page_is_complete_and_embeds_the_icon() {
+        let page = assemble(SETUP);
+        assert_complete("setup", &page);
+        let icon = base64::engine::general_purpose::STANDARD.encode(include_bytes!("../brand/icon-512.png"));
+        assert!(page.contains(&format!("<img src=\"data:image/png;base64,{icon}\"")));
+    }
+
+    #[test]
+    fn shared_parts_go_where_their_placeholders_are() {
+        let page = assemble("<style>/*PARACHUTE_CSS*/</style><script>/*PARACHUTE_JS*/</script><i><!--MARK--></i>");
+        assert_eq!(page, format!("<style>{CSS}</style><script>{JS}</script><i>{MARK}</i>"));
+    }
+
+    #[test]
+    fn a_page_without_placeholders_is_left_as_it_is() {
+        assert_eq!(assemble("<p>{{other}}</p>"), "<p>{{other}}</p>");
+    }
+}

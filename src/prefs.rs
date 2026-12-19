@@ -91,3 +91,46 @@ pub fn set_text(key: &str, value: &str) {
         unsafe { defaults().setObject_forKey(Some(&NSString::from_str(value.trim())), &key) };
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn video_is_on_at_the_default_rate_unless_set() {
+        assert_eq!(video_fps(None), Some(DEFAULT_VIDEO_FPS));
+        assert_eq!(DEFAULT_VIDEO_FPS, 10);
+    }
+
+    #[test]
+    fn video_can_be_turned_off() {
+        assert_eq!(video_fps(Some("off")), None);
+        assert_eq!(video_fps(Some("0")), None);
+        assert_eq!(video_fps(Some(" off ")), None);
+    }
+
+    #[test]
+    fn video_rate_is_kept_between_one_and_fifteen() {
+        assert_eq!(video_fps(Some("5")), Some(5));
+        assert_eq!(video_fps(Some(" 2\n")), Some(2));
+        assert_eq!(video_fps(Some("15")), Some(15));
+        assert_eq!(video_fps(Some("60")), Some(15));
+    }
+
+    #[test]
+    fn an_unreadable_video_rate_falls_back_to_the_default() {
+        for value in ["", "fast", "-3", "2.5"] {
+            assert_eq!(video_fps(Some(value)), Some(DEFAULT_VIDEO_FPS), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_settings_window_settings_can_be_changed_from_it() {
+        for key in [VOICE_MODEL, VOICE, WORKER_MODEL, WORKER_EFFORT, WORKER_TIER, INSTRUCTIONS, VIDEO_FPS] {
+            assert!(is_text_setting(key), "{key}");
+        }
+        for key in [SPEAK_REPLIES, SPEED, SET_UP, "", "openaiKey", "voiceModel"] {
+            assert!(!is_text_setting(key), "{key}");
+        }
+    }
+}

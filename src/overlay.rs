@@ -918,3 +918,169 @@ fn follow(s: &mut State, front: Option<Window>) {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colors_are_named_or_hex() {
+        assert_eq!(Color::parse("yellow"), Some(Color::CANOPY));
+        assert_eq!(Color::parse("Canopy"), Some(Color::CANOPY));
+        assert_eq!(Color::parse("BLUE"), Color::parse("sky"));
+        for name in ["red", "green", "orange", "purple", "pink", "white"] {
+            assert!(Color::parse(name).is_some(), "{name}");
+        }
+        assert_eq!(Color::parse("#FF0000"), Some(Color(1.0, 0.0, 0.0)));
+        assert_eq!(Color::parse("#00ff80"), Some(Color(0.0, 1.0, 128.0 / 255.0)));
+    }
+
+    #[test]
+    fn anything_else_is_not_a_color() {
+        for word in ["", "black", "#fff", "#ff00000", "ff0000", "#gg0000", "#12345z", "thick", "Export"] {
+            assert_eq!(Color::parse(word), None, "{word}");
+        }
+    }
+
+    #[test]
+    fn hands_have_aliases_in_any_case() {
+        assert_eq!(Hand::parse("Cursive"), Some(Hand::Cursive));
+        for (word, hand) in [
+            ("script", Hand::Script),
+            ("fancy", Hand::Script),
+            ("elegant", Hand::Script),
+            ("brush", Hand::Brush),
+            ("hand", Hand::Casual),
+            ("handwriting", Hand::Casual),
+            ("HANDWRITTEN", Hand::Casual),
+            ("casual", Hand::Casual),
+            ("marker", Hand::Marker),
+            ("chalk", Hand::Chalk),
+            ("print", Hand::Print),
+            ("plain", Hand::Print),
+        ] {
+            assert_eq!(Hand::parse(word), Some(hand), "{word}");
+        }
+        assert_eq!(Hand::parse("comic"), None);
+    }
+
+    #[test]
+    fn every_hand_has_its_own_font() {
+        let hands = [Hand::Cursive, Hand::Script, Hand::Brush, Hand::Casual, Hand::Marker, Hand::Chalk, Hand::Print];
+        let fonts: std::collections::HashSet<_> = hands.iter().map(|h| h.font()).collect();
+        assert_eq!(fonts.len(), hands.len());
+    }
+
+    fn rect() -> Rect {
+        Rect { x: 0.0, y: 0.0, width: 100.0, height: 40.0 }
+    }
+
+    #[test]
+    fn shapes_draw_in_a_fixed_time() {
+        for mark in [Mark::Box(rect()), Mark::Ellipse(rect()), Mark::Underline(rect()), Mark::Highlight(rect())] {
+            assert_eq!(mark.duration(), DRAW_IN, "{mark:?}");
+        }
+        assert_eq!(Mark::Arrow(Point::new(0.0, 0.0), Point::new(500.0, 500.0)).duration(), DRAW_IN);
+        // A note is quicker in principle, but nothing draws faster than DRAW_IN.
+        assert_eq!(Mark::Note(rect()).duration(), DRAW_IN);
+    }
+
+    #[test]
+    fn writing_takes_longer_the_more_there_is_up_to_a_limit() {
+        let text = |t: &str| Mark::Text { text: t.into(), hand: Hand::Cursive, rect: rect(), size: None };
+        assert_eq!(text("Hi").duration(), DRAW_IN);
+        assert_eq!(text("Sam Rivera").duration(), Duration::from_secs_f64(1.1));
+        assert_eq!(text(&"x".repeat(200)).duration(), Duration::from_secs_f64(LONGEST_STROKE));
+    }
+
+    #[test]
+    fn curves_draw_at_pen_speed_up_to_a_limit() {
+        let line = |len: f64| Mark::Curve(vec![crate::svg::Seg::Move((0.0, 0.0)), crate::svg::Seg::Line((len, 0.0))]);
+        assert_eq!(line(1800.0).duration(), Duration::from_secs(2));
+        assert_eq!(line(10.0).duration(), DRAW_IN);
+        assert_eq!(line(100_000.0).duration(), Duration::from_secs_f64(LONGEST_STROKE));
+        assert_eq!(Mark::Curve(vec![]).duration(), DRAW_IN);
+    }
+
+    #[test]
+    fn a_drawing_starts_with_the_usual_stroke_unfilled_and_without_a_note() {
+        let d = Drawing::new(Mark::Box(rect()), Color::CANOPY);
+        assert_eq!((d.width, d.filled, d.note), (STROKE, false, None));
+    }
+
+    #[test]
+    fn notes_wrap_at_word_boundaries() {
+        // 300 points of 15-point text fits 36 characters a line.
+        let text = "Click Export, then choose PDF from the list that appears below the menu";
+        let lines = wrap(text, NOTE_FONT, NOTE_WIDTH);
+        assert_eq!(lines, ["Click Export, then choose PDF from", "the list that appears below the menu"]);
+        assert!(lines.iter().all(|l| l.chars().count() <= 36));
+    }
+
+    #[test]
+    fn wrapping_keeps_long_words_whole_and_drops_extra_space() {
+        assert_eq!(wrap("  a   b \n c ", 15.0, 300.0), ["a b c"]);
+        assert_eq!(wrap("", 15.0, 300.0), Vec::<String>::new());
+        let long = "x".repeat(50);
+        assert_eq!(wrap(&format!("go {long} now"), 15.0, 300.0), ["go".to_string(), long, "now".to_string()]);
+        // However narrow, a line holds at least eight characters.
+        assert_eq!(wrap("abc defg hij", 15.0, 1.0), ["abc defg", "hij"]);
+    }
+
+    #[test]
+    fn text_width_counts_characters_not_bytes() {
+        assert_eq!(text_width("", 15.0), 0.0);
+        assert_eq!(text_width("café", 10.0), text_width("cafe", 10.0));
+        assert!((text_width("abcd", 10.0) - 23.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn union_covers_both_rects() {
+        let a = CGRect::new(CGPoint::new(10.0, 20.0), CGSize::new(30.0, 40.0));
+        let b = CGRect::new(CGPoint::new(-5.0, 50.0), CGSize::new(10.0, 100.0));
+        let u = union(a, b);
+        assert_eq!((u.origin.x, u.origin.y, u.size.width, u.size.height), (-5.0, 20.0, 45.0, 130.0));
+        let inner = CGRect::new(CGPoint::new(15.0, 25.0), CGSize::new(1.0, 1.0));
+        assert_eq!(union(a, inner), a);
+    }
+
+    fn window(pid: i32, title: &str, x: f64, w: f64) -> Window {
+        Window { pid, title: title.into(), frame: Rect { x, y: 0.0, width: w, height: 600.0 } }
+    }
+
+    #[test]
+    fn a_window_is_the_same_wherever_it_moves_but_not_if_resized() {
+        let a = window(1, "Doc", 0.0, 800.0);
+        assert!(same_window(&a, &window(1, "Doc", 400.0, 801.5)));
+        assert!(!same_window(&a, &window(1, "Doc", 0.0, 802.0)));
+        assert!(!same_window(&a, &window(1, "Other", 0.0, 800.0)));
+        assert!(!same_window(&a, &window(2, "Doc", 0.0, 800.0)));
+    }
+
+    #[test]
+    fn the_pointer_glides_from_where_it_was_and_stops_at_its_target() {
+        let start = Instant::now();
+        let m = Motion { from: CGPoint::new(0.0, 0.0), to: CGPoint::new(100.0, 50.0), started: start, duration: Duration::from_millis(200) };
+        let at = m.at(start + Duration::from_millis(100));
+        assert_eq!((at.x, at.y), (50.0, 25.0));
+        let at = m.at(start + Duration::from_secs(5));
+        assert_eq!((at.x, at.y), (100.0, 50.0));
+        let at = m.at(start);
+        assert_eq!((at.x, at.y), (0.0, 0.0));
+        let jump = Motion { duration: Duration::ZERO, ..m };
+        let at = jump.at(start);
+        assert_eq!((at.x, at.y), (100.0, 50.0));
+    }
+
+    #[test]
+    fn the_agents_pointer_is_reported_for_the_video() {
+        // The only test that touches the shared pointer.
+        move_pointer(CGPoint::new(10.0, 20.0), Duration::ZERO);
+        let (at, size) = agent_pointer().unwrap();
+        assert_eq!((at.x, at.y, size), (10.0, 20.0, CURSOR_SIZE));
+        // A new move starts from where the last one got to.
+        move_pointer(CGPoint::new(500.0, 500.0), Duration::from_secs(3600));
+        let (at, _) = agent_pointer().unwrap();
+        assert!((at.x - 10.0).abs() < 1.0 && (at.y - 20.0).abs() < 1.0, "{at:?}");
+    }
+}

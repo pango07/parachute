@@ -230,4 +230,63 @@ mod tests {
         assert!(far.is_none());
         assert!(choose(vec![cand(0.0, 50)], None, 2000.0).is_none());
     }
+
+    #[test]
+    fn a_strong_match_is_seventy_or_more() {
+        assert!(choose(vec![cand(0.0, STRONG_MATCH)], None, 2000.0).is_some());
+        assert!(choose(vec![cand(0.0, STRONG_MATCH - 1)], None, 2000.0).is_none());
+        assert!(choose(vec![], None, 2000.0).is_none());
+    }
+
+    #[test]
+    fn without_a_hint_the_first_of_the_best_is_taken() {
+        let picked = choose(vec![cand(0.0, 80), cand(100.0, 95), cand(200.0, 95)], None, 2000.0).unwrap();
+        assert_eq!(picked.rect.x, 100.0);
+    }
+
+    #[test]
+    fn the_hint_radius_is_a_quarter_of_the_diagonal() {
+        // Candidate centres sit at y = 5; a hint at (5, 5) measures straight across.
+        let hint = Some(CGPoint::new(5.0, 5.0));
+        let reach = MAX_HINT_DISTANCE * 2000.0;
+        assert!(choose(vec![cand(reach, 100)], hint, 2000.0).is_some());
+        assert!(choose(vec![cand(reach + 1.0, 100)], hint, 2000.0).is_none());
+    }
+
+    #[test]
+    fn a_control_far_from_the_hint_loses_to_text_near_it() {
+        // Being near what the model pointed at comes before being clickable.
+        let far_button = cand(1500.0, 100);
+        let near_text = Candidate { actionable: false, ..cand(20.0, 80) };
+        let picked = choose(vec![far_button, near_text], Some(CGPoint::new(10.0, 5.0)), 2000.0).unwrap();
+        assert_eq!(picked.rect.x, 20.0);
+        assert!(!picked.actionable);
+    }
+
+    #[test]
+    fn a_weaker_control_beats_stronger_text_but_not_a_stronger_control() {
+        let text = Candidate { actionable: false, ..cand(0.0, 100) };
+        let picked = choose(vec![text, cand(100.0, 75), cand(200.0, 90)], None, 2000.0).unwrap();
+        assert_eq!(picked.rect.x, 200.0);
+    }
+
+    #[test]
+    fn the_chosen_candidate_keeps_its_label() {
+        let named = Candidate { label: "Save".into(), ..cand(0.0, 100) };
+        assert_eq!(choose(vec![named], None, 2000.0).unwrap().label, "Save");
+    }
+
+    #[test]
+    fn every_method_says_how_the_target_was_found() {
+        let all = [Method::Element, Method::Accessibility, Method::Snapped, Method::Text, Method::Hint];
+        let said: std::collections::HashSet<_> = all.iter().map(|m| m.describe()).collect();
+        assert_eq!(said.len(), all.len());
+        // The model must be told when the click went only where it guessed.
+        assert!(Method::Hint.describe().contains("approximate"));
+    }
+
+    #[test]
+    fn distance_is_euclidean() {
+        assert_eq!(distance(CGPoint::new(0.0, 0.0), CGPoint::new(3.0, 4.0)), 5.0);
+    }
 }

@@ -672,4 +672,198 @@ mod tests {
         let (tail, _) = arrow(target, Some(CGPoint::new(10.0, 10.0)), g);
         assert_eq!((tail.x, tail.y), (10.0, 10.0));
     }
+
+    #[test]
+    fn the_notch_never_shows_typed_text() {
+        let secret = "correct horse battery staple";
+        let step = step_text("type_text", &json!({"text": secret})).unwrap();
+        assert_eq!(step, "Typed 28 characters");
+        assert!(!step.contains("horse"), "{step}");
+        // Characters, not bytes.
+        assert_eq!(step_text("type_text", &json!({"text": "café 😀"})).unwrap(), "Typed 6 characters");
+        assert_eq!(step_text("type_text", &json!({})).unwrap(), "Typed 0 characters");
+    }
+
+    #[test]
+    fn the_notch_shows_only_a_links_host() {
+        for (url, shown) in [
+            ("https://www.google.com/search?q=private+thing", "Opened google.com"),
+            ("http://example.com", "Opened example.com"),
+            ("https://docs.rs#top", "Opened docs.rs"),
+            ("https://news.ycombinator.com/item?id=1", "Opened news.ycombinator.com"),
+            ("example.org/path/to/page", "Opened example.org"),
+        ] {
+            assert_eq!(step_text("open_url", &json!({"url": url})).unwrap(), shown, "{url}");
+        }
+    }
+
+    #[test]
+    fn steps_name_what_was_clicked_or_opened_when_known() {
+        assert_eq!(step_text("click", &json!({"description": "the blue button"})).unwrap(), "Clicked the blue button");
+        assert_eq!(step_text("click", &json!({"text": "Save", "description": "save"})).unwrap(), "Clicked Save");
+        assert_eq!(step_text("click", &json!({"x": 10, "y": 20})).unwrap(), "Clicked");
+        assert_eq!(step_text("click", &json!({"text": ""})).unwrap(), "Clicked");
+        assert_eq!(step_text("scroll", &json!({"direction": "up"})).unwrap(), "Scrolled up");
+        assert_eq!(step_text("scroll", &json!({})).unwrap(), "Scrolled down");
+        assert_eq!(step_text("drag", &json!({"from_id": 1, "to_x": 5, "to_y": 5})).unwrap(), "Dragged");
+        assert_eq!(step_text("open_app", &json!({"name": "Safari"})).unwrap(), "Opened Safari");
+    }
+
+    #[test]
+    fn steps_without_their_subject_are_not_shown() {
+        assert!(step_text("press_keys", &json!({})).is_none());
+        assert!(step_text("open_app", &json!({"name": ""})).is_none());
+        assert!(step_text("open_url", &json!({})).is_none());
+        for passive in PASSIVE {
+            assert!(step_text(passive, &json!({"text": "x"})).is_none(), "{passive}");
+        }
+        assert!(step_text("unknown", &json!({})).is_none());
+    }
+
+    #[test]
+    fn passive_commands_are_drawing_pointing_clearing_and_waiting() {
+        let mut passive = PASSIVE.to_vec();
+        passive.sort_unstable();
+        assert_eq!(passive, ["clear", "draw", "point", "wait"]);
+        // Typing is not passive: it is safety-checked like any other input.
+        assert!(!PASSIVE.contains(&"type_text"));
+    }
+
+    fn square() -> crate::capture::Geometry {
+        crate::capture::Geometry { x: 0.0, y: 0.0, width: 1000.0, height: 1000.0 }
+    }
+
+    #[test]
+    fn an_arrow_from_the_middle_has_a_fixed_length_and_stops_eight_points_short() {
+        // Left of the middle, level with it: the arrow comes in from the right.
+        let target = Rect { x: 100.0, y: 490.0, width: 40.0, height: 20.0 };
+        let (tail, tip) = arrow(target, None, square());
+        assert_eq!((tip.x, tip.y), (148.0, 500.0));
+        assert_eq!((tail.x, tail.y), (148.0 + ARROW_LENGTH, 500.0));
+    }
+
+    #[test]
+    fn an_arrow_aims_from_its_tail() {
+        let target = Rect { x: 480.0, y: 480.0, width: 40.0, height: 40.0 };
+        let (tail, tip) = arrow(target, Some(CGPoint::new(500.0, 900.0)), square());
+        assert_eq!((tail.x, tail.y), (500.0, 900.0));
+        assert_eq!((tip.x, tip.y), (500.0, 528.0));
+    }
+
+    #[test]
+    fn an_arrow_at_the_middle_still_points_from_outside() {
+        let target = Rect { x: 480.0, y: 490.0, width: 40.0, height: 20.0 };
+        let (tail, tip) = arrow(target, None, square());
+        assert!(!target.contains(tip, 0.0), "{tip:?}");
+        assert!(tail.x < tip.x && tail.y > tip.y, "from below left: {tail:?} -> {tip:?}");
+        assert!(((tail.x - tip.x).hypot(tail.y - tip.y) - ARROW_LENGTH).abs() < 1e-9);
+    }
+
+    #[test]
+    fn an_arrow_finds_the_middle_of_the_display_it_is_on() {
+        let g = crate::capture::Geometry { x: 1000.0, y: 0.0, width: 1000.0, height: 1000.0 };
+        // Above the second display's middle: the arrow comes up from below.
+        let target = Rect { x: 1480.0, y: 100.0, width: 40.0, height: 40.0 };
+        let (tail, tip) = arrow(target, None, g);
+        assert_eq!((tip.x, tip.y), (1500.0, 148.0));
+        assert_eq!((tail.x, tail.y), (1500.0, 148.0 + ARROW_LENGTH));
+    }
+
+    fn stream() -> (ActStream, mpsc::UnboundedReceiver<String>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        (ActStream { raw: String::new(), split: Splitter::default(), tx }, rx)
+    }
+
+    fn drain(rx: &mut mpsc::UnboundedReceiver<String>) -> Vec<String> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    #[test]
+    fn a_command_is_sent_only_once_its_line_is_complete() {
+        let (mut s, mut rx) = stream();
+        s.feed("{\"comm");
+        s.feed("ands\": \"c 1");
+        assert!(drain(&mut rx).is_empty());
+        s.feed("7\\nt Vid");
+        assert_eq!(drain(&mut rx), ["c 17"]);
+        s.feed("eo Ideas\\nk ret");
+        assert_eq!(drain(&mut rx), ["t Video Ideas"]);
+        s.feed("urn\"}");
+        assert!(drain(&mut rx).is_empty(), "the last line waits for the end of the call");
+        s.finish(&json!({"commands": "c 17\nt Video Ideas\nk return"}));
+        assert_eq!(drain(&mut rx), ["k return"]);
+        assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Disconnected)), "finishing closes the stream");
+    }
+
+    #[test]
+    fn an_escape_cut_in_two_waits_for_its_second_half() {
+        let (mut s, mut rx) = stream();
+        s.feed("{\"commands\":\"c 1\\");
+        assert!(drain(&mut rx).is_empty());
+        s.feed("nc 2\\u00");
+        assert_eq!(drain(&mut rx), ["c 1"]);
+        s.feed("3bc 3;");
+        assert_eq!(drain(&mut rx), ["c 2", "c 3"]);
+    }
+
+    #[test]
+    fn a_separator_inside_quotes_does_not_end_a_command() {
+        let (mut s, mut rx) = stream();
+        s.feed(r#"{"commands":"t \"a;b\nc\"; k return\n"}"#);
+        assert_eq!(drain(&mut rx), ["t \"a;b\nc\"", "k return"]);
+        s.finish(&json!({"commands": "t \"a;b\nc\"; k return\n"}));
+        assert!(drain(&mut rx).is_empty(), "nothing is sent twice");
+    }
+
+    #[test]
+    fn finish_alone_sends_every_command_in_order() {
+        // Some providers deliver the arguments only when the call is done.
+        let (s, mut rx) = stream();
+        s.finish(&json!({"commands": "o Safari\n\n  u https://example.com ;w 1\n"}));
+        assert_eq!(drain(&mut rx), ["o Safari", "u https://example.com", "w 1"]);
+    }
+
+    #[test]
+    fn finish_without_commands_sends_nothing() {
+        let (s, mut rx) = stream();
+        s.finish(&json!({}));
+        assert!(drain(&mut rx).is_empty());
+        assert!(matches!(rx.try_recv(), Err(mpsc::error::TryRecvError::Disconnected)));
+    }
+
+    #[test]
+    fn feeding_after_the_runner_has_gone_does_not_panic() {
+        let (mut s, rx) = stream();
+        drop(rx);
+        s.feed("{\"commands\":\"c 1\\nc 2\\n");
+        s.finish(&json!({"commands": "c 1\nc 2\nc 3"}));
+    }
+
+    #[test]
+    fn every_tool_has_an_object_schema_and_act_requires_its_commands() {
+        let specs = specs();
+        let names: Vec<_> = specs.iter().map(|s| s.name).collect();
+        assert_eq!(names, [DO_TASK, IGNORE, PAUSE_LISTENING, STOP_TASK, ACT, LIST_CONTROLS]);
+        for s in &specs {
+            assert_eq!(s.parameters["type"], "object", "{}", s.name);
+            assert!(!s.description.is_empty(), "{}", s.name);
+        }
+        let act = specs.iter().find(|s| s.name == ACT).unwrap();
+        assert_eq!(act.parameters["required"], json!([commands::FIELD]));
+        assert_eq!(act.parameters["properties"][commands::FIELD]["type"], "string");
+        assert_eq!(specs.iter().find(|s| s.name == DO_TASK).unwrap().parameters["required"], json!(["task"]));
+    }
+
+    #[test]
+    fn results_say_whether_they_succeeded() {
+        assert_eq!(ok("clicked Save".into()), json!({"ok": true, "did": "clicked Save"}));
+        assert_eq!(failed(anyhow::anyhow!("no such element")), json!({"ok": false, "error": "no such element"}));
+    }
+
+    #[test]
+    fn settling_after_a_command_is_quicker_than_after_a_tool_call() {
+        let (react, quiet, cap) = STEP_SETTLE;
+        assert!(react <= REACT && quiet <= QUIET);
+        assert!(react < cap && quiet < cap && REACT < SETTLE_CAP && QUIET < SETTLE_CAP);
+    }
 }

@@ -369,4 +369,142 @@ mod tests {
         let clamped = g.to_global(-5.0, 2000.0);
         assert_eq!((clamped.x, clamped.y), (0.0, 982.0));
     }
+
+    /// A display to the left of and below the primary, as a secondary one can be.
+    fn offset() -> Geometry {
+        Geometry { x: -1920.0, y: 120.0, width: 1920.0, height: 1080.0 }
+    }
+
+    #[test]
+    fn grid_corners_land_on_the_displays_corners_wherever_it_is() {
+        let g = offset();
+        let p = g.to_global(0.0, 0.0);
+        assert_eq!((p.x, p.y), (-1920.0, 120.0));
+        let p = g.to_global(1000.0, 1000.0);
+        assert_eq!((p.x, p.y), (0.0, 1200.0));
+        let p = g.to_global(250.0, 500.0);
+        assert_eq!((p.x, p.y), (-1440.0, 660.0));
+    }
+
+    #[test]
+    fn grid_positions_are_clamped_onto_the_display() {
+        let g = offset();
+        let p = g.to_global(-1.0, 1001.0);
+        assert_eq!((p.x, p.y), (-1920.0, 1200.0));
+    }
+
+    #[test]
+    fn to_grid_reverses_to_global_to_the_nearest_step() {
+        let g = Geometry { x: 0.0, y: 0.0, width: 1512.0, height: 982.0 };
+        for (x, y) in [(0.0, 0.0), (123.0, 877.0), (500.0, 500.0), (1000.0, 1000.0)] {
+            assert_eq!(g.to_grid(g.to_global(x, y)), (x, y));
+        }
+        let g = offset();
+        assert_eq!(g.to_grid(CGPoint::new(-960.0, 660.0)), (500.0, 500.0));
+        assert_eq!(g.to_grid(CGPoint::new(-959.0, 660.4)), (501.0, 500.0));
+    }
+
+    #[test]
+    fn to_grid_is_not_clamped_for_points_off_the_display() {
+        // Callers check `contains` first; a point off the display reads as
+        // off the grid rather than pinned to its edge.
+        let g = Geometry { x: 0.0, y: 0.0, width: 1000.0, height: 1000.0 };
+        assert_eq!(g.to_grid(CGPoint::new(-100.0, 1500.0)), (-100.0, 1500.0));
+    }
+
+    #[test]
+    fn regions_map_to_global_rects_on_the_display() {
+        let g = offset();
+        let r = g.rect(Region { left: 0.5, top: 0.25, right: 0.75, bottom: 0.5 });
+        assert_eq!(r, Rect { x: -960.0, y: 390.0, width: 480.0, height: 270.0 });
+    }
+
+    #[test]
+    fn contains_allows_a_point_of_slack_and_no_more() {
+        let g = Geometry { x: 0.0, y: 0.0, width: 1000.0, height: 800.0 };
+        assert!(g.contains(Rect { x: 0.0, y: 0.0, width: 1000.0, height: 800.0 }));
+        assert!(g.contains(Rect { x: -1.0, y: -1.0, width: 1002.0, height: 802.0 }));
+        assert!(!g.contains(Rect { x: -1.5, y: 10.0, width: 10.0, height: 10.0 }));
+        assert!(!g.contains(Rect { x: 995.0, y: 10.0, width: 10.0, height: 10.0 }));
+        assert!(!g.contains(Rect { x: 10.0, y: 795.0, width: 10.0, height: 10.0 }));
+        // A control on another display is not on this one.
+        assert!(!g.contains(Rect { x: -500.0, y: 100.0, width: 40.0, height: 20.0 }));
+        assert!(offset().contains(Rect { x: -500.0, y: 300.0, width: 40.0, height: 20.0 }));
+    }
+
+    #[test]
+    fn regions_that_only_touch_do_not_intersect() {
+        let a = Region { left: 0.0, top: 0.0, right: 0.5, bottom: 0.5 };
+        assert!(a.intersects(&Region { left: 0.4, top: 0.4, right: 0.6, bottom: 0.6 }));
+        assert!(!a.intersects(&Region { left: 0.5, top: 0.0, right: 1.0, bottom: 0.5 }));
+        assert!(!a.intersects(&Region { left: 0.0, top: 0.5, right: 0.5, bottom: 1.0 }));
+        assert!(a.intersects(&Region { left: 0.1, top: 0.1, right: 0.2, bottom: 0.2 }), "a region inside another");
+        assert_eq!((a.width(), a.height()), (0.5, 0.5));
+    }
+
+    /// An 8x8 BGRA frame with `pad` spare bytes at the end of each row.
+    fn frame(pad: usize, focus: Option<Region>) -> Latest {
+        let stride = 8 * 4 + pad;
+        Latest { bgra: vec![0; stride * 8], width: 8, height: 8, stride, focus, ..Latest::default() }
+    }
+
+    fn set(l: &mut Latest, x: usize, y: usize, channel: usize, v: u8) {
+        let i = y * l.stride + x * 4 + channel;
+        l.bgra[i] = v;
+    }
+
+    const TOP_LEFT: Region = Region { left: 0.0, top: 0.0, right: 0.5, bottom: 0.5 };
+
+    #[test]
+    fn without_a_focus_the_fingerprint_is_constant() {
+        let mut l = frame(0, None);
+        let before = l.hash_focus();
+        set(&mut l, 0, 0, 0, 255);
+        assert_eq!(l.hash_focus(), before);
+        assert_eq!(before, 0);
+    }
+
+    #[test]
+    fn a_change_inside_the_focus_changes_the_fingerprint() {
+        let mut l = frame(0, Some(TOP_LEFT));
+        let before = l.hash_focus();
+        for channel in 0..3 {
+            let mut changed = frame(0, Some(TOP_LEFT));
+            set(&mut changed, 0, 0, channel, 200);
+            assert_ne!(changed.hash_focus(), before, "channel {channel}");
+        }
+        set(&mut l, 3, 2, 1, 9);
+        assert_ne!(l.hash_focus(), before);
+    }
+
+    #[test]
+    fn changes_outside_the_focus_or_in_alpha_are_ignored() {
+        let mut l = frame(16, Some(TOP_LEFT));
+        let before = l.hash_focus();
+        set(&mut l, 6, 6, 0, 255);
+        set(&mut l, 6, 0, 2, 255);
+        set(&mut l, 0, 6, 1, 255);
+        set(&mut l, 0, 0, 3, 255);
+        // Row padding past the visible width is not part of the picture.
+        l.bgra[l.stride - 1] = 255;
+        assert_eq!(l.hash_focus(), before);
+    }
+
+    #[test]
+    fn a_focus_reaching_off_the_display_is_cut_to_it() {
+        let wide = Region { left: -0.5, top: -0.5, right: 1.5, bottom: 1.5 };
+        let mut l = frame(0, Some(wide));
+        let before = l.hash_focus();
+        set(&mut l, 6, 6, 0, 255);
+        assert_ne!(l.hash_focus(), before);
+
+        // Wholly off it, or before any frame has arrived: nothing to read.
+        let off = Region { left: 1.2, top: 0.0, right: 1.8, bottom: 1.0 };
+        let mut l = frame(0, Some(off));
+        let before = l.hash_focus();
+        set(&mut l, 7, 0, 0, 255);
+        assert_eq!(l.hash_focus(), before);
+        let no_frame_yet = Latest { focus: Some(TOP_LEFT), ..Latest::default() };
+        assert_eq!(no_frame_yet.hash_focus(), before);
+    }
 }

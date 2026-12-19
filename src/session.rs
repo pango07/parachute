@@ -563,3 +563,47 @@ impl Transcript {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_users_instructions_come_after_the_prompt() {
+        assert_eq!(with_instructions("Be brief.", None), "Be brief.");
+        let both = with_instructions("Be brief.", Some("Call me Sam."));
+        assert!(both.starts_with("Be brief.\n\n"), "{both}");
+        assert!(both.ends_with("\nCall me Sam."), "{both}");
+        assert!(both.contains("unless they conflict with the rules above"), "{both}");
+    }
+
+    #[test]
+    fn the_realtime_prompt_is_used_as_written_for_a_model_that_is_not_live() {
+        assert_eq!(voice_prompt(false, true), include_str!("prompt.md"));
+        assert_eq!(voice_prompt(false, false), include_str!("prompt.md"));
+    }
+
+    #[test]
+    fn the_live_prompt_says_whether_the_model_sees_the_screen() {
+        let sees = voice_prompt(true, true);
+        let blind = voice_prompt(true, false);
+        assert!(sees.contains("You see the user's screen as live video"), "{sees}");
+        assert!(sees.contains("Answer questions about what is on screen yourself"), "{sees}");
+        assert!(blind.contains("You cannot see the screen."), "{blind}");
+        assert!(blind.contains("never guess at it"), "{blind}");
+        assert!(!blind.contains("live video"), "{blind}");
+    }
+
+    #[test]
+    fn no_prompt_is_sent_with_a_placeholder_left_in() {
+        for (name, prompt) in [
+            ("live, seeing", voice_prompt(true, true)),
+            ("live, blind", voice_prompt(true, false)),
+            ("realtime", voice_prompt(false, false)),
+            ("worker", include_str!("worker.md").to_string()),
+        ] {
+            assert!(!prompt.contains("{{") && !prompt.contains("}}"), "{name} prompt has a placeholder");
+            assert!(!prompt.trim().is_empty(), "{name} prompt is empty");
+        }
+    }
+}
