@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use core_graphics::geometry::CGPoint;
+use crate::geom::Point;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OwnedMutexGuard, mpsc};
 use tokio::task::JoinHandle;
@@ -32,16 +32,20 @@ pub const STOP_TASK: &str = "stop_task";
 pub const IGNORE: &str = "ignore";
 pub const PAUSE_LISTENING: &str = "pause_listening";
 
-pub const ACT_DESCRIPTION: &str = "Operate the Mac, or draw on the screen to show the user something. Write one command per line. Each command runs the moment its line is written, in order; if one fails, the rest are skipped.
+/// The act tool's help, in each system's words: the computer, a key, more
+/// shortcuts and an app, each padded to keep the columns.
+macro_rules! act_description {
+    ($computer:literal, $key:literal, $shortcuts:literal, $app:literal) => {
+        concat!("Operate the ", $computer, ", or draw on the screen to show the user something. Write one command per line. Each command runs the moment its line is written, in order; if one fails, the rest are skipped.
 c 17         click element 17 from the controls list (dc 17 double-click, rc 17 right-click)
 c \"Save\"     click by visible name, for something with no id
 c 420,615    click a position on the latest frame (x, y from 0 to 1000), only when it is in neither
 t Video Ideas    type into the focused field (quote the text if it contains ;)
-k cmd+t      press a key or shortcut: return, escape, tab, down, cmd+shift+n
+k ", $key, "press a key or shortcut: return, escape, tab, down, ", $shortcuts, "
 s down 5 @ 17    scroll at an element or x,y (default: the middle of the screen)
 d 17 -> 420,615  drag
 w 1.5        wait, for something to load
-o Safari     open or switch to an app
+o ", $app, "open or switch to an app
 u https://example.com    open a link
 Drawing, to show the user something (never clicks; stays until cleared). A target is an id, \"name\", x,y or a box x1,y1,x2,y2. After it come style words: a color (yellow, blue, red, green, orange, purple, pink, white or #RRGGBB), thin or thick, filled, size N; then `: ` and a note or text:
 box 17 : Export is here      outline a target, with a note
@@ -55,13 +59,34 @@ path 300,200,700,600 red : M10 80 C 30 10 70 10 90 80    any picture as SVG path
 draw 100,100 140,160 200,90  freehand line through points on the frame
 p 17         move your pointer to a target, without clicking
 clear        erase all drawings
-Prefix ! on anything that sends, posts, submits, purchases or deletes, e.g. !k return or !c 42.";
+Prefix ! on anything that sends, posts, submits, purchases or deletes, e.g. !k return or !c 42.")
+    };
+}
+
+/// The computer as the models are told about it.
+#[cfg(target_os = "macos")]
+macro_rules! computer {
+    () => {
+        "Mac"
+    };
+}
+#[cfg(windows)]
+macro_rules! computer {
+    () => {
+        "Windows PC"
+    };
+}
+
+#[cfg(target_os = "macos")]
+pub const ACT_DESCRIPTION: &str = act_description!("Mac", "cmd+t      ", "cmd+shift+n", "Safari     ");
+#[cfg(windows)]
+pub const ACT_DESCRIPTION: &str = act_description!("Windows PC", "ctrl+t     ", "ctrl+shift+n, win", "Edge       ");
 
 pub fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: DO_TASK,
-            description: "Hand a task to your assistant, who operates the Mac until it is done and reports back. Use it for anything that takes more than a couple of obvious steps. Returns at once; progress and the result arrive later as messages. Starting a new task replaces the one in progress.",
+            description: concat!("Hand a task to your assistant, who operates the ", computer!(), " until it is done and reports back. Use it for anything that takes more than a couple of obvious steps. Returns at once; progress and the result arrive later as messages. Starting a new task replaces the one in progress."),
             parameters: json!({"type": "object", "required": ["task"], "properties": {
                 "task": {"type": "string", "description": "What the user wants, in full: every name, detail and preference they gave, and what to report back. For a follow-up, say how it relates to the previous task."},
             }}),
@@ -140,7 +165,7 @@ pub fn failed(error: impl std::fmt::Display) -> Value {
 /// An arrow's tail and tip for pointing at `target`: from `tail` if given,
 /// otherwise from the side facing the middle of the screen, where there is
 /// usually room. The tip stops just short of the target.
-fn arrow(target: Rect, tail: Option<CGPoint>, g: crate::capture::Geometry) -> (CGPoint, CGPoint) {
+fn arrow(target: Rect, tail: Option<Point>, g: crate::capture::Geometry) -> (Point, Point) {
     let c = target.center();
     let middle = g.to_global(500.0, 500.0);
     let from = tail.unwrap_or(middle);
@@ -149,8 +174,8 @@ fn arrow(target: Rect, tail: Option<CGPoint>, g: crate::capture::Geometry) -> (C
     let (ux, uy) = if len < 1.0 { (-std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2) } else { (dx / len, dy / len) };
     let reach = |half: f64, u: f64| if u.abs() < 1e-6 { f64::MAX } else { (half + 8.0) / u.abs() };
     let edge = reach(target.width / 2.0, ux).min(reach(target.height / 2.0, uy));
-    let tip = CGPoint::new(c.x + ux * edge, c.y + uy * edge);
-    let tail = tail.unwrap_or(CGPoint::new(tip.x + ux * ARROW_LENGTH, tip.y + uy * ARROW_LENGTH));
+    let tip = Point::new(c.x + ux * edge, c.y + uy * edge);
+    let tail = tail.unwrap_or(Point::new(tip.x + ux * ARROW_LENGTH, tip.y + uy * ARROW_LENGTH));
     (tail, tip)
 }
 
@@ -332,7 +357,7 @@ impl Toolbox {
     }
 
     /// A point to scroll or drag at: an element's center, or a raw position.
-    fn point(&self, args: &Value, prefix: &str) -> anyhow::Result<Option<CGPoint>> {
+    fn point(&self, args: &Value, prefix: &str) -> anyhow::Result<Option<Point>> {
         let num = |k: &str| args.get(format!("{prefix}{k}")).and_then(Value::as_f64);
         if let Some((x, y)) = num("x").zip(num("y")) {
             return Ok(Some(self.screen.geometry.to_global(x, y)));
@@ -584,13 +609,13 @@ impl Toolbox {
             "open_app" => {
                 let app = s("name");
                 status(format!("Opening {app}"));
-                run_open(&["-a", app])?;
-                Ok(format!("opened {app}"))
+                let opened = ax::open_app(app)?;
+                Ok(format!("opened {opened}"))
             }
             "open_url" => {
                 let url = s("url");
                 status("Opening link".into());
-                run_open(&[url])?;
+                crate::app::open(url)?;
                 Ok(format!("opened {url}"))
             }
             other => Err(anyhow::anyhow!("unknown action `{other}`").into()),
@@ -644,12 +669,6 @@ impl ActStream {
     }
 }
 
-fn run_open(args: &[&str]) -> anyhow::Result<()> {
-    let out = std::process::Command::new("/usr/bin/open").args(args).output()?;
-    anyhow::ensure!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr).trim());
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -670,7 +689,7 @@ mod tests {
         let (tail, tip) = arrow(target, None, g);
         assert!(tail.x < tip.x && tail.y > tip.y, "{tail:?} -> {tip:?}");
         assert!(!target.contains(tip, 0.0) && target.contains(tip, 9.0), "{tip:?}");
-        let (tail, _) = arrow(target, Some(CGPoint::new(10.0, 10.0)), g);
+        let (tail, _) = arrow(target, Some(Point::new(10.0, 10.0)), g);
         assert_eq!((tail.x, tail.y), (10.0, 10.0));
     }
 
@@ -748,7 +767,7 @@ mod tests {
     #[test]
     fn an_arrow_aims_from_its_tail() {
         let target = Rect { x: 480.0, y: 480.0, width: 40.0, height: 40.0 };
-        let (tail, tip) = arrow(target, Some(CGPoint::new(500.0, 900.0)), square());
+        let (tail, tip) = arrow(target, Some(Point::new(500.0, 900.0)), square());
         assert_eq!((tail.x, tail.y), (500.0, 900.0));
         assert_eq!((tip.x, tip.y), (500.0, 528.0));
     }

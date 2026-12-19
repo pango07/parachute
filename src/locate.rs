@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use anyhow::bail;
-use core_graphics::geometry::CGPoint;
+use crate::geom::Point;
 
 use crate::ax::{self, Rect};
 use crate::capture::Screen;
@@ -107,7 +107,7 @@ impl Locator {
 
         if let Some(text) = target.text {
             let snapshot = self.screen.snapshot()?;
-            let ocr = Ocr::recognize(&snapshot.image)?;
+            let ocr = Ocr::recognize(&snapshot)?;
             let candidates = ocr
                 .find(text)
                 .into_iter()
@@ -134,7 +134,7 @@ impl Locator {
 
 /// The control near `hint` whose name best matches what the model asked for;
 /// failing a name match, the smallest control the hint falls inside.
-fn snap(target: &Target, hint: CGPoint, diagonal: f64) -> Option<Located> {
+fn snap(target: &Target, hint: Point, diagonal: f64) -> Option<Located> {
     let wanted = format!("{} {}", target.text.unwrap_or_default(), target.description);
     let near: Vec<_> = ax::controls()
         .into_iter()
@@ -178,7 +178,7 @@ pub fn controls(screen: &Screen) -> Vec<ax::Labelled> {
     all
 }
 
-fn distance(a: CGPoint, b: CGPoint) -> f64 {
+fn distance(a: Point, b: Point) -> f64 {
     (a.x - b.x).hypot(a.y - b.y)
 }
 
@@ -186,7 +186,7 @@ fn distance(a: CGPoint, b: CGPoint) -> f64 {
 /// plain text; among equals, the one nearest the hint. With a hint,
 /// candidates far from it are rejected so a same-named control elsewhere on
 /// screen is not clicked by mistake.
-fn choose(mut candidates: Vec<Candidate>, hint: Option<CGPoint>, diagonal: f64) -> Option<Candidate> {
+fn choose(mut candidates: Vec<Candidate>, hint: Option<Point>, diagonal: f64) -> Option<Candidate> {
     candidates.retain(|c| c.score >= STRONG_MATCH);
     if let Some(h) = hint {
         candidates.retain(|c| distance(c.rect.center(), h) <= MAX_HINT_DISTANCE * diagonal);
@@ -216,7 +216,7 @@ mod tests {
     fn prefers_a_control_to_text_that_repeats_its_name() {
         let text = Candidate { actionable: false, ..cand(0.0, 100) };
         let button = cand(300.0, 85);
-        let picked = choose(vec![text, button], Some(CGPoint::new(10.0, 5.0)), 2000.0).unwrap();
+        let picked = choose(vec![text, button], Some(Point::new(10.0, 5.0)), 2000.0).unwrap();
         assert_eq!(picked.rect.x, 300.0);
         let only_text = Candidate { actionable: false, ..cand(0.0, 100) };
         assert!(choose(vec![only_text], None, 2000.0).is_some());
@@ -224,9 +224,9 @@ mod tests {
 
     #[test]
     fn prefers_score_then_nearness_to_hint() {
-        let picked = choose(vec![cand(0.0, 100), cand(500.0, 100), cand(480.0, 70)], Some(CGPoint::new(490.0, 5.0)), 2000.0);
+        let picked = choose(vec![cand(0.0, 100), cand(500.0, 100), cand(480.0, 70)], Some(Point::new(490.0, 5.0)), 2000.0);
         assert_eq!(picked.unwrap().rect.x, 500.0);
-        let far = choose(vec![cand(0.0, 100)], Some(CGPoint::new(1900.0, 5.0)), 2000.0);
+        let far = choose(vec![cand(0.0, 100)], Some(Point::new(1900.0, 5.0)), 2000.0);
         assert!(far.is_none());
         assert!(choose(vec![cand(0.0, 50)], None, 2000.0).is_none());
     }
@@ -247,7 +247,7 @@ mod tests {
     #[test]
     fn the_hint_radius_is_a_quarter_of_the_diagonal() {
         // Candidate centres sit at y = 5; a hint at (5, 5) measures straight across.
-        let hint = Some(CGPoint::new(5.0, 5.0));
+        let hint = Some(Point::new(5.0, 5.0));
         let reach = MAX_HINT_DISTANCE * 2000.0;
         assert!(choose(vec![cand(reach, 100)], hint, 2000.0).is_some());
         assert!(choose(vec![cand(reach + 1.0, 100)], hint, 2000.0).is_none());
@@ -258,7 +258,7 @@ mod tests {
         // Being near what the model pointed at comes before being clickable.
         let far_button = cand(1500.0, 100);
         let near_text = Candidate { actionable: false, ..cand(20.0, 80) };
-        let picked = choose(vec![far_button, near_text], Some(CGPoint::new(10.0, 5.0)), 2000.0).unwrap();
+        let picked = choose(vec![far_button, near_text], Some(Point::new(10.0, 5.0)), 2000.0).unwrap();
         assert_eq!(picked.rect.x, 20.0);
         assert!(!picked.actionable);
     }
@@ -287,6 +287,6 @@ mod tests {
 
     #[test]
     fn distance_is_euclidean() {
-        assert_eq!(distance(CGPoint::new(0.0, 0.0), CGPoint::new(3.0, 4.0)), 5.0);
+        assert_eq!(distance(Point::new(0.0, 0.0), Point::new(3.0, 4.0)), 5.0);
     }
 }

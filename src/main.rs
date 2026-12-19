@@ -1,3 +1,7 @@
+// Launched from Explorer, a console program would open a console window.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
+mod app;
 mod audio;
 mod bench;
 mod catalog;
@@ -7,6 +11,7 @@ mod commands;
 mod control;
 mod doctor;
 mod elements;
+mod geom;
 mod grid;
 mod input;
 mod locate;
@@ -32,13 +37,12 @@ use std::io::IsTerminal;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
-use core_graphics::event::CGEventFlags;
-use objc2::MainThreadMarker;
 
+use crate::app::MainThread;
 use crate::control::Control;
 use crate::input::Speed;
 
-/// Realtime voice computer use for macOS.
+/// Realtime voice computer use for macOS and Windows.
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
@@ -134,7 +138,7 @@ impl Overrides {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Save the OpenAI API key to the login Keychain.
+    /// Save the OpenAI API key to the Keychain (macOS) or Credential Manager (Windows).
     Auth,
     /// Check permissions, screen capture, microphone and the overlay.
     Doctor,
@@ -172,8 +176,8 @@ enum Command {
     },
 }
 
-/// Logs to the terminal when there is one; launched from Finder, to
-/// ~/Library/Logs/Parachute/parachute.log.
+/// Logs to the terminal when there is one; launched from Finder or the Start
+/// menu, to parachute.log in `app::log_dir()`.
 fn init_logging() {
     let filter =
         tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "parachute=info".into());
@@ -182,7 +186,7 @@ fn init_logging() {
         builder.with_writer(std::io::stderr).init();
         return;
     }
-    let dir = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Logs/Parachute");
+    let dir = app::log_dir();
     let file = std::fs::create_dir_all(&dir)
         .and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(dir.join("parachute.log")));
     match file {
@@ -192,6 +196,8 @@ fn init_logging() {
 }
 
 fn main() {
+    #[cfg(windows)]
+    app::attach_console();
     init_logging();
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
@@ -202,17 +208,23 @@ fn main() {
 }
 
 /// Errors go through the logger so they reach the log file when launched
-/// from Finder, where there is no terminal.
+/// from Finder or the Start menu, where there is no terminal.
 fn exit_with(error: anyhow::Error) -> ! {
     tracing::error!("{error:#}");
     std::process::exit(1)
 }
 
+fn main_thread() -> anyhow::Result<MainThread> {
+    MainThread::new().ok_or_else(|| anyhow::anyhow!("Parachute must start on the main thread"))
+}
+
 fn run(cli: Cli) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    app::prepare()?;
     match cli.command {
         Some(Command::Auth) => return secrets::store_from_stdin(),
         Some(Command::Doctor) => {
-            let mtm = MainThreadMarker::new().expect("main thread");
+            let mtm = main_thread()?;
             let overlay = overlay::install(mtm);
             let control = Arc::new(Control::new());
             takeover::spawn(control.clone());
@@ -225,7 +237,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Some(Command::Bench { cases }) => return bench::run(cases),
         Some(Command::Act { commands, delay }) => {
-            let mtm = MainThreadMarker::new().expect("main thread");
+            let mtm = main_thread()?;
             let overlay = overlay::install(mtm);
             let control = Arc::new(Control::new());
             takeover::spawn(control.clone());
@@ -243,7 +255,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Some(Command::Task { task, delay }) => {
             let key = secrets::api_key()?;
-            let mtm = MainThreadMarker::new().expect("main thread");
+            let mtm = main_thread()?;
             let overlay = overlay::install(mtm);
             let control = Arc::new(Control::new());
             takeover::spawn(control.clone());
@@ -265,7 +277,14 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         None => {}
     }
 
-    let mtm = MainThreadMarker::new().expect("main thread");
+    #[cfg(windows)]
+    {
+        if !app::single_instance() {
+            return Ok(());
+        }
+        web::ensure_runtime()?;
+    }
+    let mtm = main_thread()?;
     let overlay = overlay::install(mtm);
     menu::install(mtm);
     let launch: Box<dyn FnOnce()> = Box::new(move || {
@@ -284,15 +303,17 @@ fn run(cli: Cli) -> anyhow::Result<()> {
 /// Shows the notch and runs voice sessions, one after another: a session
 /// ends when a setting it depends on changes, and the next one starts with
 /// the new choice. Runs on the main thread.
-fn start(cli: Cli, overlay: overlay::Overlay, mtm: MainThreadMarker) -> anyhow::Result<()> {
+fn start(cli: Cli, overlay: overlay::Overlay, mtm: MainThread) -> anyhow::Result<()> {
     let (notch, notch_actions) = notch::install(mtm);
     let status = notch.clone();
     overlay.route_status(move |text| status.activity(text.as_deref()));
     let control = Arc::new(Control::new());
     takeover::spawn(control.clone());
+    // Control-Space opens the chat; Control-Shift-Space pauses listening.
+    use takeover::Modifiers;
     takeover::spawn_shortcuts(vec![
-        (CGEventFlags::CGEventFlagControl, Box::new(notch::summon)),
-        (CGEventFlags::CGEventFlagControl | CGEventFlags::CGEventFlagShift, Box::new(notch::toggle_listening)),
+        (Modifiers::CTRL, Box::new(notch::summon) as Box<dyn Fn() + Send>),
+        (Modifiers::CTRL | Modifiers::SHIFT, Box::new(notch::toggle_listening)),
     ]);
 
     let overrides = cli.overrides;
@@ -320,3 +341,4 @@ fn start(cli: Cli, overlay: overlay::Overlay, mtm: MainThreadMarker) -> anyhow::
     })?;
     Ok(())
 }
+

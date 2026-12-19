@@ -275,10 +275,10 @@ function title() {
 function hint() {
   if (state.error) return `${state.error} Fix it in Settings, in the ⋯ menu; Parachute reconnects when you do.`;
   if (state.phase === "connecting") return "Starting the voice session.";
-  if (!state.micOn) return "Parachute isn't listening. Press ⌃⇧Space or the microphone to resume, or type below.";
+  if (!state.micOn) return `Parachute isn't listening. Press ${pauseShortcut} or the microphone to resume, or type below.`;
   if (state.task?.status === "running") return "Move the mouse to take over, or press Esc twice to stop.";
   if (!state.voice) return "Replies show here without sound.";
-  return "Talk, or type a request below. ⌃⇧Space pauses listening.";
+  return `Talk, or type a request below. ${pauseShortcut} pauses listening.`;
 }
 
 function tone() {
@@ -581,6 +581,7 @@ window.parachute = {
 // ---- Controls --------------------------------------------------------------
 
 const input = $("request");
+$("mic").title = `Pause listening (${pauseShortcut})`;
 
 function collapse() {
   state.pinned = false;
@@ -601,6 +602,7 @@ $("more").addEventListener("click", (e) => {
   post({ t: "menu", x: r.left, y: r.bottom + 6 });
 });
 input.addEventListener("input", () => { $("send").disabled = !input.value.trim(); });
+input.addEventListener("pointerdown", () => post({ t: "keyboard" }));
 input.addEventListener("focus", () => { state.pinned = true; render(); });
 input.addEventListener("keydown", (e) => { if (e.key === "Escape") collapse(); });
 $("compose").addEventListener("submit", (e) => {

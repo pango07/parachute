@@ -1,118 +1,101 @@
+//! Watches the user's physical input. Any of it pauses the agent; Escape twice
+//! within a second stops the task. Also the global shortcuts on the space bar.
+
+use std::ops::BitOr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use core_foundation::runloop::{CFRunLoop, kCFRunLoopCommonModes};
-use core_graphics::event::{
-    CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
-    CallbackResult, EventField,
-};
+use crate::control::Control;
 
-use crate::control::{Control, SYNTHETIC_MARKER};
-use crate::permissions::Permission;
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+pub use mac::*;
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+pub use win::*;
 
-const ESCAPE: i64 = 53;
-const SPACE: i64 = 49;
 const DOUBLE_ESCAPE_WINDOW_MS: u64 = 1000;
 
-/// Watches the user's physical input. Any of it pauses the agent; Escape twice
-/// within a second stops the task. Our own synthesized events carry
-/// `SYNTHETIC_MARKER` and are ignored.
-pub fn spawn(control: Arc<Control>) {
-    if !Permission::Input.granted() {
-        tracing::warn!(
-            "Input Monitoring is not granted: Escape-to-stop needs it. Mouse takeover still works."
-        );
+/// The modifiers held with a shortcut. `META` is Command on macOS and the
+/// Windows key on Windows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Modifiers(u8);
+
+impl Modifiers {
+    pub const CTRL: Self = Self(1);
+    pub const SHIFT: Self = Self(2);
+    pub const ALT: Self = Self(4);
+    pub const META: Self = Self(8);
+}
+
+impl BitOr for Modifiers {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
     }
-    std::thread::Builder::new()
-        .name("takeover-tap".into())
-        .spawn(move || {
-            let last_escape = AtomicU64::new(0);
-            let events = vec![
-                CGEventType::MouseMoved,
-                CGEventType::LeftMouseDown,
-                CGEventType::RightMouseDown,
-                CGEventType::OtherMouseDown,
-                CGEventType::LeftMouseDragged,
-                CGEventType::ScrollWheel,
-                CGEventType::KeyDown,
-            ];
-            let tap = CGEventTap::new(
-                CGEventTapLocation::Session,
-                CGEventTapPlacement::HeadInsertEventTap,
-                CGEventTapOptions::ListenOnly,
-                events,
-                move |_, kind, event| {
-                    if event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA)
-                        == SYNTHETIC_MARKER
-                    {
-                        return CallbackResult::Keep;
-                    }
-                    control.note_user_input();
-                    if matches!(kind, CGEventType::KeyDown)
-                        && event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) == ESCAPE
-                    {
-                        let now = control.now_ms();
-                        let previous = last_escape.swap(now, Ordering::Relaxed);
-                        if now - previous <= DOUBLE_ESCAPE_WINDOW_MS {
-                            last_escape.store(0, Ordering::Relaxed);
-                            control.request_stop();
-                        }
-                    }
-                    CallbackResult::Keep
-                },
-            );
-            match tap {
-                Ok(tap) => run(tap),
-                Err(()) => tracing::error!("could not install the input tap; grant Accessibility access"),
-            }
-        })
-        .expect("spawn takeover thread");
 }
 
-/// Global shortcuts on the space bar, each a set of modifiers and what it
-/// does. The key is kept from the app in front.
-pub fn spawn_shortcuts(shortcuts: Vec<(CGEventFlags, Box<dyn Fn() + Send>)>) {
-    std::thread::Builder::new()
-        .name("shortcut-tap".into())
-        .spawn(move || {
-            let tap = CGEventTap::new(
-                CGEventTapLocation::Session,
-                CGEventTapPlacement::HeadInsertEventTap,
-                CGEventTapOptions::Default,
-                vec![CGEventType::KeyDown],
-                move |_, _, event| {
-                    let space = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) == SPACE
-                        && event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) == 0
-                        && event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA) != SYNTHETIC_MARKER;
-                    if !space {
-                        return CallbackResult::Keep;
-                    }
-                    let modifiers = event.get_flags()
-                        & (CGEventFlags::CGEventFlagControl
-                            | CGEventFlags::CGEventFlagCommand
-                            | CGEventFlags::CGEventFlagAlternate
-                            | CGEventFlags::CGEventFlagShift);
-                    match shortcuts.iter().find(|(m, _)| *m == modifiers) {
-                        Some((_, on_press)) => {
-                            on_press();
-                            CallbackResult::Drop
-                        }
-                        None => CallbackResult::Keep,
-                    }
-                },
-            );
-            match tap {
-                Ok(tap) => run(tap),
-                Err(()) => tracing::warn!("could not install the Control-Space shortcuts; grant Accessibility access"),
-            }
-        })
-        .expect("spawn shortcut thread");
+/// What the takeover watch does with each physical input it sees.
+struct Watch {
+    control: Arc<Control>,
+    last_escape: AtomicU64,
 }
 
-/// Runs an event tap on the current thread until the process ends.
-fn run(tap: CGEventTap<'static>) {
-    let source = tap.mach_port().create_runloop_source(0).expect("run loop source for an input tap");
-    CFRunLoop::get_current().add_source(&source, unsafe { kCFRunLoopCommonModes });
-    tap.enable();
-    CFRunLoop::run_current();
+impl Watch {
+    fn new(control: Arc<Control>) -> Self {
+        Self { control, last_escape: AtomicU64::new(0) }
+    }
+
+    fn noticed(&self, escape: bool) {
+        self.control.note_user_input();
+        if escape {
+            let now = self.control.now_ms();
+            let previous = self.last_escape.swap(now, Ordering::Relaxed);
+            if now - previous <= DOUBLE_ESCAPE_WINDOW_MS {
+                self.last_escape.store(0, Ordering::Relaxed);
+                self.control.request_stop();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modifiers_combine_and_compare_as_sets() {
+        assert_eq!(Modifiers::CTRL | Modifiers::SHIFT, Modifiers::SHIFT | Modifiers::CTRL);
+        assert_ne!(Modifiers::CTRL | Modifiers::SHIFT, Modifiers::CTRL);
+        assert_eq!(Modifiers::default() | Modifiers::ALT, Modifiers::ALT);
+        let all = [Modifiers::CTRL, Modifiers::SHIFT, Modifiers::ALT, Modifiers::META];
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn any_input_is_noticed_and_two_quick_escapes_stop() {
+        let control = Arc::new(Control::new());
+        std::thread::sleep(std::time::Duration::from_millis(DOUBLE_ESCAPE_WINDOW_MS + 20));
+        let watch = Watch::new(control.clone());
+        let guard = || {
+            let guard = control.guard();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            guard
+        };
+        let first = guard();
+        watch.noticed(false);
+        assert_eq!(first.check(), Err(crate::control::Interruption::UserInput));
+        let guard = guard();
+        watch.noticed(true);
+        assert_eq!(guard.check(), Err(crate::control::Interruption::UserInput), "one escape only pauses");
+        watch.noticed(true);
+        assert_eq!(guard.check(), Err(crate::control::Interruption::Stopped));
+    }
 }
