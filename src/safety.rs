@@ -19,12 +19,51 @@ const COMMIT_WORDS: &[&str] = &[
     "reply all", "share", "merge", "deploy", "approve",
 ];
 
+#[cfg(target_os = "macos")]
 const MESSAGING_APPS: &[&str] = &[
     "messages", "mail", "slack", "discord", "whatsapp", "telegram", "microsoft teams",
     "microsoft outlook", "outlook", "signal", "superhuman", "spark",
 ];
 
+#[cfg(target_os = "macos")]
 const TERMINALS: &[&str] = &["terminal", "iterm2", "ghostty", "warp", "alacritty", "kitty", "wezterm"];
+
+/// Each app by its display name and its executable's, whichever the system reports.
+#[cfg(windows)]
+const MESSAGING_APPS: &[&str] = &[
+    "mail", "outlook", "microsoft outlook", "olk", "thunderbird", "slack", "discord", "whatsapp",
+    "telegram", "telegram desktop", "microsoft teams", "teams", "ms-teams", "signal", "superhuman",
+    "spark", "messenger",
+];
+
+#[cfg(windows)]
+const OUTLOOK: &[&str] = &["outlook", "microsoft outlook", "olk"];
+
+#[cfg(windows)]
+const TERMINALS: &[&str] = &[
+    "terminal", "windows terminal", "windowsterminal", "command prompt", "cmd", "windows powershell",
+    "powershell", "pwsh", "warp", "alacritty", "wezterm", "wezterm-gui", "mintty", "git bash",
+];
+
+/// Combos held before `return` is considered. Command-Delete moves to the
+/// Trash, so it is held wherever it is pressed.
+#[cfg(target_os = "macos")]
+fn commits(combo: &KeyCombo, _app: &str) -> Option<String> {
+    (combo.has("cmd") && combo.has("delete")).then(|| "Deleting".to_string())
+}
+
+/// Shift-Delete deletes for good, skipping the Recycle Bin, wherever it is
+/// pressed; Alt-S sends in Outlook.
+#[cfg(windows)]
+fn commits(combo: &KeyCombo, app: &str) -> Option<String> {
+    if combo.has("shift") && combo.has("forwarddelete") {
+        Some("Deleting permanently".to_string())
+    } else if combo.names == ["alt", "s"] && in_list(app, OUTLOOK) {
+        Some(format!("Sending in {app}"))
+    } else {
+        None
+    }
+}
 
 fn mentions_commit(text: &str) -> Option<&'static str> {
     let text = text.to_lowercase();
@@ -79,13 +118,8 @@ pub fn assess(tool: &str, args: &Value, ctx: &Context) -> Verdict {
             .or_else(|| mentions_commit(str_arg("description")))
             .map(|w| format!("Clicking “{w}”")),
         "press_keys" => KeyCombo::parse(str_arg("keys")).ok().and_then(|combo| {
-            if combo.has("cmd") && combo.has("delete") {
-                Some("Deleting".to_string())
-            } else if combo.has("return") {
-                returns_commit(ctx.front_app)
-            } else {
-                None
-            }
+            commits(&combo, ctx.front_app)
+                .or_else(|| if combo.has("return") { returns_commit(ctx.front_app) } else { None })
         }),
         "type_text"
             if args.get("submit").and_then(Value::as_bool).unwrap_or(false)
@@ -113,6 +147,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn holds_commit_actions() {
         assert!(matches!(assess("click", &json!({"description": "Send button"}), &ctx("Safari")), Verdict::Confirm(_)));
         assert_eq!(assess("click", &json!({"text": "Sender", "description": "filter chip"}), &ctx("Safari")), Verdict::Allow);
@@ -188,6 +223,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn return_sends_in_every_messaging_app() {
         for app in MESSAGING_APPS {
             assert_eq!(keys("return", app), confirm(&format!("Sending in {app}")), "{app}");
@@ -200,6 +236,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn return_runs_a_command_in_every_terminal() {
         for app in TERMINALS {
             assert_eq!(keys("return", app), confirm(&format!("Running a command in {app}")), "{app}");
@@ -224,6 +261,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn cmd_delete_is_held_everywhere() {
         for combo in ["cmd+delete", "cmd+backspace", "Cmd+Delete", "cmd+shift+delete", "cmd+opt+backspace"] {
             assert_eq!(keys(combo, "Finder"), confirm("Deleting"), "{combo}");
@@ -232,6 +270,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn delete_without_cmd_passes() {
         for combo in ["delete", "backspace", "opt+delete", "ctrl+backspace", "cmd+d"] {
             assert_eq!(keys(combo, "Finder"), Verdict::Allow, "{combo}");
@@ -239,6 +278,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn every_spelling_of_a_held_combo_is_held() {
         for combo in ["command+delete", "meta+backspace", "super+delete", "cmd+shift+backspace"] {
             assert_eq!(keys(combo, "Finder"), confirm("Deleting"), "{combo}");
@@ -246,6 +286,65 @@ mod tests {
         for combo in ["enter", "shift+enter", "control+return"] {
             assert_eq!(keys(combo, "Slack"), confirm("Sending in Slack"), "{combo}");
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn shift_delete_is_held_everywhere() {
+        for combo in ["shift+delete", "Shift+Del", "shift+forwarddelete", "ctrl+shift+delete", "cmd+shift+del"] {
+            assert_eq!(keys(combo, "File Explorer"), confirm("Deleting permanently"), "{combo}");
+            assert_eq!(keys(combo, "explorer"), confirm("Deleting permanently"), "{combo}");
+        }
+        assert_eq!(keys("shift+delete", "Notepad"), confirm("Deleting permanently"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn other_deletes_pass() {
+        for combo in ["delete", "del", "backspace", "shift+backspace", "ctrl+delete", "alt+delete", "ctrl+d", "cmd+delete"] {
+            assert_eq!(keys(combo, "File Explorer"), Verdict::Allow, "{combo}");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn return_sends_in_every_messaging_app_and_runs_in_every_terminal() {
+        for app in MESSAGING_APPS {
+            assert_eq!(keys("return", app), confirm(&format!("Sending in {app}")), "{app}");
+            assert_eq!(keys("ctrl+enter", app), confirm(&format!("Sending in {app}")), "{app}");
+        }
+        for app in TERMINALS {
+            assert_eq!(keys("enter", app), confirm(&format!("Running a command in {app}")), "{app}");
+        }
+        assert_eq!(keys("Ctrl+Enter", "Outlook"), confirm("Sending in Outlook"));
+        assert_eq!(keys("cmd+return", "Thunderbird"), confirm("Sending in Thunderbird"));
+        assert_eq!(keys("enter", "Windows PowerShell"), confirm("Running a command in Windows PowerShell"));
+        assert_eq!(keys("ctrl+enter", "Notepad"), Verdict::Allow);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn alt_s_sends_only_in_outlook() {
+        for app in OUTLOOK {
+            assert_eq!(keys("alt+s", app), confirm(&format!("Sending in {app}")), "{app}");
+        }
+        assert_eq!(keys("Option+S", "Outlook"), confirm("Sending in Outlook"));
+        for (combo, app) in [("alt+s", "Thunderbird"), ("alt+s", "Notepad"), ("alt+shift+s", "Outlook"), ("ctrl+s", "Outlook"), ("s", "Outlook")] {
+            assert_eq!(keys(combo, app), Verdict::Allow, "{combo} in {app}");
+        }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn parsed_commands_are_screened_on_windows() {
+        let screen = |command: &str, app: &str| {
+            let (tool, args) = crate::commands::parse(command).unwrap();
+            assess(tool, &args, &ctx(app))
+        };
+        assert_eq!(screen("k shift+delete", "File Explorer"), confirm("Deleting permanently"));
+        assert_eq!(screen("k alt+s", "Outlook"), confirm("Sending in Outlook"));
+        assert_eq!(screen("k ctrl+enter", "Outlook"), confirm("Sending in Outlook"));
+        assert_eq!(screen("k delete", "File Explorer"), Verdict::Allow);
     }
 
     #[test]
@@ -342,6 +441,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn parsed_commands_are_screened_as_the_act_tool_runs_them() {
         let screen = |command: &str, app: &str| {
             let (tool, args) = crate::commands::parse(command).unwrap();
