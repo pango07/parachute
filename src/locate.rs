@@ -107,7 +107,7 @@ impl Locator {
 
         if let Some(text) = target.text {
             let snapshot = self.screen.snapshot()?;
-            let ocr = Ocr::recognize(&snapshot.image)?;
+            let ocr = Ocr::recognize(&snapshot)?;
             let candidates = ocr
                 .find(text)
                 .into_iter()

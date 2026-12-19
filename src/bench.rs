@@ -84,7 +84,7 @@ pub fn run(cases: usize) -> anyhow::Result<()> {
     anyhow::ensure!(!key_cases.is_empty(), "no labelled controls found in {front}");
     let snapshot = screen.snapshot()?;
     let n = key_cases.len();
-    eprintln!("Benchmarking {n} controls in {front} ({}×{} px snapshot)\n", snapshot.image.width(), snapshot.image.height());
+    eprintln!("Benchmarking {n} controls in {front} ({}×{} px snapshot)\n", snapshot.width(), snapshot.height());
 
     let hit = |e: &Labelled, r: Region| e.rect.contains(screen.geometry.rect(r).center(), 2.0);
 
@@ -128,7 +128,7 @@ pub fn run(cases: usize) -> anyhow::Result<()> {
     );
 
     let started = Instant::now();
-    let ocr = Ocr::recognize(&snapshot.image)?;
+    let ocr = Ocr::recognize(&snapshot)?;
     let ocr_time = started.elapsed();
     let mut tally = Tally::default();
     for e in &key_cases {
@@ -164,7 +164,7 @@ pub fn inspect(delay: u64, text: Option<&str>) -> anyhow::Result<()> {
         eprintln!("  {line}");
     }
     if let Some(text) = text {
-        let ocr = Ocr::recognize(&screen.snapshot()?.image)?;
+        let ocr = Ocr::recognize(&screen.snapshot()?)?;
         for m in ocr.find(text).into_iter().take(3) {
             let center = screen.geometry.rect(m.region).center();
             eprintln!("  text {:?} (score {}) at {:.0},{:.0}; under it:", m.text, m.score, center.x, center.y);
